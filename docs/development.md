@@ -46,6 +46,11 @@ upstream overlay, so `pkgs.opencode` in `agents.nix` resolves to that build. Its
 Nixpkgs input follows this flake's Nixpkgs input, keeping both overlays on one
 package set. The standalone package is available as `nix build .#opencode`.
 
+Codex is supplied by the `github:sadjow/codex-cli-nix` flake input and its
+upstream overlay, so `pkgs.codex` in `agents.nix` resolves to that build. Its
+Nixpkgs input follows this flake's Nixpkgs input as well. The standalone package
+is available as `nix build .#codex`.
+
 Two rules for the flag mappings, both there because the alternative is silent
 misbehaviour rather than an error:
 

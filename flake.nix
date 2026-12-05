@@ -10,6 +10,10 @@
     url = "github:anomalyco/opencode/v2.0.22";
     inputs.nixpkgs.follows = "nixpkgs";
   };
+  inputs.codex-cli-nix = {
+    url = "github:sadjow/codex-cli-nix";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
 
   outputs =
     {
@@ -17,6 +21,7 @@
       nixpkgs,
       antigravity-nix,
       opencode,
+      codex-cli-nix,
       ...
     }:
     let
@@ -38,6 +43,7 @@
               overlays = [
                 antigravity-nix.overlays.default
                 opencode.overlays.default
+                codex-cli-nix.overlays.default
                 # The pinned upstream release has a stale x86_64-linux
                 # node_modules hash. Keep its package definition and sources,
                 # correcting only the fixed-output hash for this system. Its
@@ -81,6 +87,8 @@
         pi-coding-agent = pkgs.callPackage ./pi-coding-agent.nix { };
         # OpenCode from its upstream flake, also used by the bundled agent.
         opencode = pkgs.opencode;
+        # Codex from its upstream flake, also used by the bundled agent.
+        codex = pkgs.codex;
       });
 
       apps = lib.genAttrs systems (
@@ -89,8 +97,20 @@
           package = packageFor system;
         in
         {
-          default = { type = "app"; program = "${package}/bin/agent-sandbox"; meta = { description = "Sandboxed AI coding environment via podman"; }; };
-          browser = { type = "app"; program = "${package.passthru.browserLauncher}/bin/agent-sandbox-browser"; meta = { description = "Throwaway host browser behind a deny-by-default allow list"; }; };
+          default = {
+            type = "app";
+            program = "${package}/bin/agent-sandbox";
+            meta = {
+              description = "Sandboxed AI coding environment via podman";
+            };
+          };
+          browser = {
+            type = "app";
+            program = "${package.passthru.browserLauncher}/bin/agent-sandbox-browser";
+            meta = {
+              description = "Throwaway host browser behind a deny-by-default allow list";
+            };
+          };
         }
       );
 
