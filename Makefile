@@ -1,4 +1,4 @@
-.PHONY: all build clean test unittest integration acceptance
+.PHONY: all build clean test unittest integration acceptance upgrade-opencode
 
 all: build
 
@@ -21,6 +21,9 @@ integration:
 # Build and load the image first with: make -C tests/integration image
 acceptance:
 	$(MAKE) -C tests/integration acceptance
+
+upgrade-opencode:
+	./scripts/update-opencode.sh
 
 clean:
 	rm -rf target result result-*

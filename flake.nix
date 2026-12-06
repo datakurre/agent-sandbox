@@ -7,7 +7,7 @@
     inputs.nixpkgs.follows = "nixpkgs";
   };
   inputs.opencode = {
-    url = "github:anomalyco/opencode/v2.0.22";
+    url = "github:anomalyco/opencode/v2.4.5";
     inputs.nixpkgs.follows = "nixpkgs";
   };
   inputs.codex-cli-nix = {
@@ -44,24 +44,19 @@
                 antigravity-nix.overlays.default
                 opencode.overlays.default
                 codex-cli-nix.overlays.default
-                # The pinned upstream release has a stale x86_64-linux
-                # node_modules hash. Keep its package definition and sources,
-                # correcting only the fixed-output hash for this system. Its
-                # CLI also currently fails while generating shell completions.
+                # The upstream x86_64-linux node_modules hash can lag its
+                # release tag. `make upgrade-opencode` refreshes it from Nix's
+                # fixed-output mismatch and rebuilds the package.
                 (final: prev: {
-                  opencode =
-                    (prev.opencode.override {
-                      node_modules =
-                        if final.stdenv.hostPlatform.system == "x86_64-linux" then
-                          prev.opencode.node_modules.override {
-                            hash = "sha256-g3k0cAFGqzmRYlcIkg1NDvlx1WxHYhnYPL0/a8E+qTg=";
-                          }
-                        else
-                          prev.opencode.node_modules;
-                    }).overrideAttrs
-                      (_: {
-                        postInstall = "";
-                      });
+                  opencode = prev.opencode.override {
+                    node_modules =
+                      if final.stdenv.hostPlatform.system == "x86_64-linux" then
+                        prev.opencode.node_modules.override {
+                          hash = "sha256-mdDpx06d+ua9sjCe5WP1Y+e2CiO0ucWsORkNVeZ/+3g=";
+                        }
+                      else
+                        prev.opencode.node_modules;
+                  };
                 })
               ];
             }

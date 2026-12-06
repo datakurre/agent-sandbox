@@ -45,6 +45,10 @@ OpenCode is supplied by the `github:anomalyco/opencode` flake input and its
 upstream overlay, so `pkgs.opencode` in `agents.nix` resolves to that build. Its
 Nixpkgs input follows this flake's Nixpkgs input, keeping both overlays on one
 package set. The standalone package is available as `nix build .#opencode`.
+Run `make upgrade-opencode` to move the input to the highest stable
+`vMAJOR.MINOR.PATCH` release tag, refresh `flake.lock`, and build the package.
+If the release's x86_64-linux dependency hash is stale, the target records the
+hash Nix reports and retries the build.
 
 Codex is supplied by the `github:sadjow/codex-cli-nix` flake input and its
 upstream overlay, so `pkgs.codex` in `agents.nix` resolves to that build. Its
