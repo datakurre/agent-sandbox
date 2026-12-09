@@ -85,6 +85,7 @@ impl SessionCa {
             KeyUsagePurpose::KeyEncipherment,
         ];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        params.use_authority_key_identifier_extension = true;
 
         let key_pair = KeyPair::generate().map_err(|e| format!("key generation failed: {}", e))?;
         let cert = params
@@ -175,6 +176,19 @@ mod tests {
         let second = ca.issue_leaf("api.example.com").expect("second");
         assert_eq!(first.cert_der, second.cert_der);
         assert_eq!(first.key_der, second.key_der);
+    }
+
+    #[test]
+    fn issued_leaf_contains_authority_key_identifier() {
+        let ca = SessionCa::generate().expect("generate");
+        let leaf = ca.issue_leaf("api.example.com").expect("leaf");
+        let authority_key_identifier_oid = [0x06, 0x03, 0x55, 0x1d, 0x23];
+        assert!(
+            leaf.cert_der
+                .windows(authority_key_identifier_oid.len())
+                .any(|window| window == authority_key_identifier_oid),
+            "leaf certificate must include the Authority Key Identifier extension"
+        );
     }
 
     #[test]
