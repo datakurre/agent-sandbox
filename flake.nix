@@ -7,7 +7,7 @@
     inputs.nixpkgs.follows = "nixpkgs";
   };
   inputs.opencode = {
-    url = "github:anomalyco/opencode/v2.4.5";
+    url = "github:anomalyco/opencode/v2.5.1";
     inputs.nixpkgs.follows = "nixpkgs";
   };
   inputs.codex-cli-nix = {
@@ -52,7 +52,7 @@
                     node_modules =
                       if final.stdenv.hostPlatform.system == "x86_64-linux" then
                         prev.opencode.node_modules.override {
-                          hash = "sha256-mdDpx06d+ua9sjCe5WP1Y+e2CiO0ucWsORkNVeZ/+3g=";
+                          hash = "sha256-DnYqeOBQPbAoC2X6xAHTzvKLSrX3ns3y6Asi9fpJAu8=";
                         }
                       else
                         prev.opencode.node_modules;
