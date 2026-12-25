@@ -43,12 +43,15 @@ Key layers:
 | `/usr/bin/env`        | Symlink to coreutils `env` for generic shebangs        |
 | `/lib64/ld-linux-*`   | ELF interpreter for prebuilt npm binaries              |
 | `/home/user`          | Home directory (uid/gid mapped at runtime)             |
-| `/home/user/.agents/skills` | Bundled `agent-sandbox`, `nix`, `nix-flake`, `devenv`, `browser`, `mailpit` and `commit` skills |
+| `/share/agent-sandbox/skills` | Immutable built-in `agent-sandbox`, `browser`, `commit`, `devenv`, `mailpit`, `nix`, `nix-flake`, and `screencast` skills |
+| `/home/user/.agents/skills` | Staging directory populated at startup with the enabled built-in skills (or left untouched when user-mounted) |
 | `/workspace`          | Default working directory                              |
 
-The skills are image content, not a launcher-managed mount, and the image links
-the canonical tree from each tool's own discovery path. See
-[Usage](usage.md#bundled-opencode-skills) for how to replace them.
+The built-in skills ship in the image under `/share/agent-sandbox/skills` and
+are staged into `/home/user/.agents/skills` by the entrypoint according to
+`AGENT_SANDBOX_SKILLS`, with compatibility symlinks created for each tool's own
+discovery path. See [Usage](usage.md#bundled-opencode-skills) for how to
+select, disable, or replace them.
 
 ## Entrypoint (`agent-sandbox-entrypoint`)
 
@@ -80,7 +83,17 @@ the canonical tree from each tool's own discovery path. See
    socket. This is
    also what makes `AGENT_SANDBOX_BROWSER_CDP_PORT` (set by `--browser`)
    reachable from inside — see [Cooperative Browser](browser.md).
-6. `exec "$@"`.
+6. Stages the enabled built-in skills from `/share/agent-sandbox/skills` into
+   `/home/user/.agents/skills` according to `AGENT_SANDBOX_SKILLS` (unset or
+   `all` copies every built-in skill; `none` copies none; a comma-separated
+   list copies only those names). Copies real directories rather than symlinks
+   so tools that scan skills via `dirent.isDirectory()` see them reliably,
+   skips `/home/user/.agents/skills` completely if it is a host bind mount
+   (`on_home_device`), preserves any user child mount at
+   `/home/user/.agents/skills/<name>`, and creates the tool compatibility
+   symlinks when at least one skill is present or the directory is user-mounted.
+   Skipped on sidecar launches (`AGENT_SANDBOX_SKIP_NIX_INIT=1`).
+7. `exec "$@"`.
 
 ## Launcher (`agent-sandbox`)
 
@@ -95,9 +108,11 @@ are unit-tested without a podman.  Call flow:
     are selected — the positionally-launched one by default, or the set chosen
     via `--agent-mounts`/`--agent-mounts=…` — sourced from `agents.nix`
     (opencode, claude, copilot, antigravity, codex, pi).
-3. Build the env array from toggles and configured `[env]` values
-   (SSH_AUTH_SOCK, the flattened git config and identity, CONTAINER_HOST,
-   DOCKER_HOST, TERM, COLORTERM).
+3. Build the env array from toggles, configured `[env]` values, and resolved
+   `[skills]` / `--skills` selection (`AGENT_SANDBOX_SKILLS`, omitted when all
+   built-in skills are enabled) alongside `SSH_AUTH_SOCK`, the flattened git
+   config and identity, `CONTAINER_HOST`, `DOCKER_HOST`, `TERM`, and
+   `COLORTERM`.
 4. Add `[ports]` and `[mounts]` declared in workspace configuration
    (`AGENTS.md` plus any `--config` TOML files, unless `--no-agents-md` is
    passed) under `--ports`/`--mounts`. The same sources supply `[network]`

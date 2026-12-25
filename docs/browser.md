@@ -46,8 +46,8 @@ glance as `[mounts]`.
 `AGENTS.md` in the current directory contributes `[ports]` and `[network]`
 configuration by default. `--no-agents-md` skips that file for the browser;
 repeatable `--config FILE` adds bare TOML sources after `AGENTS.md`. Browser
-configuration uses only `[ports]` and `[network]` from those files: `[mounts]`
-and `[env]` do not apply to the host browser process. A config file's declared
+configuration uses only `[ports]` and `[network]` from those files: `[mounts]`,
+`[env]`, and `[skills]` do not apply to the host browser process. A config file's declared
 ports are not used with `--no-published-ports`. Host-owned policies and
 `--allow` entries remain separate sources. Widen the allow list further, up
 front or while it runs:

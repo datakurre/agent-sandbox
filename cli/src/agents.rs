@@ -114,15 +114,15 @@ pub fn config_file_block(text: &str) -> Result<String, ConfigError> {
         .ok_or_else(|| ConfigError::msg("config file must contain a TOML table"))?;
     if table.is_empty() {
         return Err(ConfigError::msg(
-            "config file must contain at least one of [ports], [mounts], [network], or [env]",
+            "config file must contain at least one of [ports], [mounts], [network], [env], or [skills]",
         ));
     }
     if let Some(unknown) = table
         .keys()
-        .find(|key| !["ports", "mounts", "network", "env"].contains(&key.as_str()))
+        .find(|key| !["ports", "mounts", "network", "env", "skills"].contains(&key.as_str()))
     {
         return Err(ConfigError::msg(format!(
-            "config file: unknown top-level table '{}'; supported tables are [ports], [mounts], [network], and [env]",
+            "config file: unknown top-level table '{}'; supported tables are [ports], [mounts], [network], [env], and [skills]",
             unknown
         )));
     }
@@ -174,6 +174,108 @@ pub fn parse_env(text: &str) -> Result<Vec<(String, String)>, ConfigError> {
         }
     }
     Ok(values.into_iter().collect())
+}
+
+/// Read configured built-in skill operations from `[skills]` blocks in source
+/// order.  Each block accepts either `enabled` (boolean or list of skill names)
+/// or `disabled` (list of skill names), never both in the same table.
+pub fn parse_skills(
+    text: &str,
+    valid_skills: &[String],
+) -> Result<Vec<crate::launch::SkillsOp>, ConfigError> {
+    fn parse_skill_array(
+        field: &str,
+        value: &Value,
+        valid_skills: &[String],
+    ) -> Result<Vec<String>, ConfigError> {
+        let arr = value.as_array().ok_or_else(|| {
+            ConfigError::msg(format!(
+                "[skills].{}: expected a list of skill names",
+                field
+            ))
+        })?;
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for item in arr {
+            let name = item.as_str().ok_or_else(|| {
+                ConfigError::msg(format!(
+                    "[skills].{}: expected a list of strings",
+                    field
+                ))
+            })?;
+            if name.trim().is_empty() {
+                return Err(ConfigError::msg(format!(
+                    "[skills].{}: skill name must not be empty",
+                    field
+                )));
+            }
+            if !valid_skills.iter().any(|v| v == name) {
+                return Err(ConfigError::msg(format!(
+                    "[skills].{}: unknown skill '{}' (valid: {})",
+                    field,
+                    name,
+                    valid_skills.join(", ")
+                )));
+            }
+            if !seen.insert(name.to_string()) {
+                return Err(ConfigError::msg(format!(
+                    "[skills].{}: duplicate skill '{}'",
+                    field, name
+                )));
+            }
+            out.push(name.to_string());
+        }
+        Ok(out)
+    }
+
+    let mut ops = Vec::new();
+    for body in iter_tagged_blocks(text) {
+        let block: Value = body.parse().map_err(|e| {
+            ConfigError::msg(format!("malformed TOML in agent-sandbox block: {}", e))
+        })?;
+        let Some(skills) = block.get("skills") else {
+            continue;
+        };
+        let skills_table = skills
+            .as_table()
+            .ok_or_else(|| ConfigError::msg("[skills] must be a table"))?;
+        if let Some(unknown) = skills_table
+            .keys()
+            .find(|k| k.as_str() != "enabled" && k.as_str() != "disabled")
+        {
+            return Err(ConfigError::msg(format!(
+                "[skills]: unknown field '{}' (supported: enabled, disabled)",
+                unknown
+            )));
+        }
+        let enabled = skills_table.get("enabled");
+        let disabled = skills_table.get("disabled");
+        if enabled.is_some() && disabled.is_some() {
+            return Err(ConfigError::msg(
+                "[skills]: cannot specify both 'enabled' and 'disabled' in the same table",
+            ));
+        }
+        if let Some(value) = enabled {
+            if let Some(flag) = value.as_bool() {
+                ops.push(if flag {
+                    crate::launch::SkillsOp::EnableAll
+                } else {
+                    crate::launch::SkillsOp::DisableAll
+                });
+            } else if value.is_array() {
+                let names = parse_skill_array("enabled", value, valid_skills)?;
+                ops.push(crate::launch::SkillsOp::SetEnabled(names));
+            } else {
+                return Err(ConfigError::msg(
+                    "[skills].enabled: expected a boolean or list of skill names",
+                ));
+            }
+        } else if let Some(value) = disabled {
+            let names = parse_skill_array("disabled", value, valid_skills)?;
+            ops.push(crate::launch::SkillsOp::Disable(names));
+        }
+    }
+    Ok(ops)
 }
 
 fn _port(name: &str, field: &str, value: &Value, allow_zero: bool) -> Result<u16, ConfigError> {
@@ -1082,7 +1184,7 @@ pub fn parse_proxy(text: &str) -> Result<ProxyPolicy, ConfigError> {
         })?;
 
         if let Some(table) = block.as_table() {
-            let allowed_tables: HashSet<&str> = ["network", "ports", "mounts", "env"]
+            let allowed_tables: HashSet<&str> = ["network", "ports", "mounts", "env", "skills"]
                 .iter()
                 .cloned()
                 .collect();
@@ -1731,9 +1833,9 @@ mod export_tests {
     #[test]
     fn wraps_bare_config_toml_and_rejects_unknown_top_level_tables() {
         let wrapped = config_file_block(
-            "[ports]\nweb = 3000\n[network]\nallowed_hosts = []\n[env]\nMODE = \"dev\"",
+            "[ports]\nweb = 3000\n[network]\nallowed_hosts = []\n[env]\nMODE = \"dev\"\n[skills]\ndisabled = [\"commit\"]",
         )
-            .expect("supported TOML config");
+        .expect("supported TOML config");
         assert_eq!(
             parse_ports(&wrapped, false, MAX_PORTS)
                 .expect("valid ports")
@@ -1744,6 +1846,54 @@ mod export_tests {
             .expect_err("unknown table")
             .to_string()
             .contains("unknown top-level table"));
+    }
+
+    #[test]
+    fn skills_parse_and_compose_in_source_order() {
+        let valid: Vec<String> = ["agent-sandbox", "browser", "commit", "nix"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        let earlier = "```toml agent-sandbox\n[skills]\ndisabled = [\"commit\"]\n```\n";
+        let later = config_file_block("[skills]\ndisabled = [\"browser\"]")
+            .expect("valid skills config");
+        let ops = parse_skills(&format!("{earlier}{later}"), &valid).expect("valid skills");
+        assert_eq!(
+            crate::launch::resolve_skills(&valid, &ops),
+            vec!["agent-sandbox", "nix"]
+        );
+
+        let reset = config_file_block("[skills]\nenabled = false").unwrap();
+        let allowlist = config_file_block("[skills]\nenabled = [\"nix\"]").unwrap();
+        let ops = parse_skills(&format!("{reset}{allowlist}"), &valid).unwrap();
+        assert_eq!(crate::launch::resolve_skills(&valid, &ops), vec!["nix"]);
+
+        let reenable = config_file_block("[skills]\nenabled = true").unwrap();
+        let ops = parse_skills(&format!("{reset}{reenable}"), &valid).unwrap();
+        assert_eq!(crate::launch::resolve_skills(&valid, &ops), valid);
+    }
+
+    #[test]
+    fn skills_rejects_unknown_fields_conflicts_duplicates_and_unknown_names() {
+        let valid: Vec<String> = ["commit", "nix"].iter().map(|s| (*s).to_string()).collect();
+        for (body, expected) in [
+            ("unknown = true", "unknown field 'unknown'"),
+            (
+                "enabled = true\ndisabled = [\"commit\"]",
+                "cannot specify both 'enabled' and 'disabled'",
+            ),
+            ("enabled = \"nix\"", "expected a boolean or list"),
+            ("disabled = \"commit\"", "expected a list of skill names"),
+            ("enabled = [\"bogus\"]", "unknown skill 'bogus'"),
+            ("disabled = [\"bogus\"]", "unknown skill 'bogus'"),
+            ("enabled = [\"nix\", \"nix\"]", "duplicate skill 'nix'"),
+            ("disabled = [\"commit\", \"commit\"]", "duplicate skill 'commit'"),
+            ("enabled = [123]", "expected a list of strings"),
+        ] {
+            let config = config_file_block(&format!("[skills]\n{body}")).unwrap();
+            let err = parse_skills(&config, &valid).expect_err(body).to_string();
+            assert!(err.contains(expected), "for {body:?}: {err}");
+        }
     }
 
     #[test]

@@ -15,7 +15,7 @@ By design, `agent-sandbox` includes options that pierce the sandbox boundary. No
     - It is a bind-mounted socket rather than a route, which is why it composes with `--proxy` where the whole-loopback mapping it replaced could not. That is a mechanical fact, not a safety argument: the narrowing to named ports is what makes it defensible.
     - **`agent-sandbox browser` narrows the browser case specifically**, and is what to reach for instead of starting a browser by hand. What it maps is a browser it started itself: an ephemeral profile carrying none of your logins, behind an allow list of its own that defaults to the loopback ports of the app under test and nothing else. The paragraph above still describes a CDP port *you* opened onto *your* browser; it no longer describes the only way to get one. The bounds and their limits are in the section below.
 
-## Project-supplied environment (`[env]`)
+## Project-supplied environment (`[env]`) and skills (`[skills]`)
 
 An `[env]` table in `AGENTS.md` or an explicit `--config` file injects literal
 values into the sandbox environment. It does not expand host variables or
@@ -23,6 +23,11 @@ import host environment values, but the project can still influence programs
 the agent runs by setting variables. Treat the values as project-controlled
 input and do not store credentials in repository configuration; use the
 documented secret-injection flow for proxied HTTP credentials.
+
+A `[skills]` table only enables or disables prompt skill directories already
+baked into the image. It cannot mount host paths, open ports, or widen network
+or secret access, so it requires no `trusted.toml` authorization; `--skills`
+and `--no-skills` on the command line always override project TOML.
 
 ## Host Nix cache: `--nix`
 

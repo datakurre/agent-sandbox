@@ -114,6 +114,18 @@ let
       "$out/share/agent-sandbox/fonts.conf"
   '';
   imageFontsConfFile = "${imageFontsConf}/share/agent-sandbox/fonts.conf";
+  # Built-in skills shipped in the image.  Derived from ./skills so the launcher
+  # and image stay in sync; staged into /home/user/.agents/skills at container
+  # startup according to --skills / --no-skills and [skills].
+  builtinSkillNames = lib.sort lib.lessThan (
+    lib.attrNames (
+      lib.filterAttrs (_: type: type == "directory") (builtins.readDir ./skills)
+    )
+  );
+  builtinSkillsTree = pkgs.runCommand "agent-sandbox-builtin-skills" { } ''
+    mkdir -p "$out/share/agent-sandbox/skills"
+    cp -R ${./skills}/. "$out/share/agent-sandbox/skills/"
+  '';
   # This image is assembled with dockerTools rather than the NixOS module
   # system, so apply NixOS's CA blacklist directly to its cacert package.
   caCertificates = pkgs.cacert.override {
@@ -313,6 +325,7 @@ let
     # Referenced only from the image's FONTCONFIG_FILE, so it has to be named
     # here or it would not be in the closure the image ships.
     imageFontsConf
+    builtinSkillsTree
     nixConf
     nixRegistry
     etcGitconfig
@@ -383,19 +396,13 @@ let
 
       mkdir -p home/user
       chmod 1777 home/user
-      # The whole skill tree ships as-is: each skill is a SKILL.md plus any
-      # reference files it links to for progressive disclosure.
+      # Mountpoint for optional user-supplied skills and staging target where
+      # the entrypoint populates the enabled built-in skills from
+      # /share/agent-sandbox/skills (and creates tool compatibility symlinks).
+      # Keeping the directory present ensures pre-existing host symlinks such as
+      # ~/.claude/skills -> /home/user/.agents/skills never dangle when all
+      # built-in skills are disabled.
       mkdir -p home/user/.agents/skills
-      cp -R ${./skills}/. home/user/.agents/skills/
-      chmod -R u+w home/user/.agents/skills
-      # Several agent tools discover skills from their own home directory.
-      # Keep one canonical tree and expose it through compatibility symlinks.
-      for tool in claude codex copilot cursor gemini; do
-        mkdir -p "home/user/.$tool"
-        ln -s /home/user/.agents/skills "home/user/.$tool/skills"
-      done
-      mkdir -p home/user/.gemini/config
-      ln -s /home/user/.agents/skills home/user/.gemini/config/skills
       mkdir -p workspace
       chmod 1777 workspace
       mkdir -p tmp
@@ -469,6 +476,7 @@ let
   # for it here would mean running crun during evaluation.
   launcherPreamble = preamble + ''
     export AGENT_SANDBOX_AGENT_SPECS=${lib.escapeShellArg agentSpecs}
+    export AGENT_SANDBOX_SKILL_CATALOG=${lib.escapeShellArg (lib.concatStringsSep "," builtinSkillNames)}
     export AGENT_SANDBOX_KRUN_RUNTIME="${pkgs.crun}/bin/krun"
     export AGENT_SANDBOX_IMAGE_STREAM="${image}"
   '';

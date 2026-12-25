@@ -274,9 +274,9 @@ inside — if you need to know what was denied, ask the user to run `ctl logs` o
 | `ctl mounts add` / `rm` | live (not under `--krun`) |
 | A new L7 route needing TLS interception | **relaunch** (session CA is mounted at launch) |
 | `[ports]`, `[mounts]` | **relaunch** |
-| `[env]`, edits to a `--config` file, or `--no-agents-md` | **relaunch** |
+| `[env]`, `[skills]`, edits to a `--config` file, or `--no-agents-md` | **relaunch** |
 | `--secrets` and any secret binding | **relaunch** |
-| Any flag: `--ssh`, `--gpg`, `--workspace`, `--nix`, `--podman`, `--privileged`, `--ports`, `--mounts` | **relaunch** |
+| Any flag: `--ssh`, `--gpg`, `--workspace`, `--nix`, `--podman`, `--privileged`, `--ports`, `--mounts`, `--skills` / `--no-skills` | **relaunch** |
 | Edits to `AGENTS.md` | **relaunch** |
 
 Say which of the two a request needs. Asking a user to relaunch when

@@ -963,6 +963,7 @@ fn sidecar_dns_args() -> Vec<String> {
 #[allow(clippy::too_many_arguments)]
 fn print_usage(
     agent_list: &str,
+    skill_list: &str,
     want_workspace: bool,
     want_ssh: bool,
     want_git: bool,
@@ -981,6 +982,7 @@ fn print_usage(
     want_browser: bool,
     want_mounts: bool,
     want_agent_mounts_mode: &AgentMountsMode,
+    want_skills: bool,
 ) {
     let fmt = |b: bool| if b { "[on ]" } else { "[off]" };
     let agent_mounts_all = matches!(want_agent_mounts_mode, AgentMountsMode::All);
@@ -1029,6 +1031,7 @@ forwarding SSH, or exposing Git identity.
     );
     print_help_option("agent-sandbox browser", None, "start a throwaway host browser behind a deny-by-default allow list, for cooperative testing over CDP");
     println!("\nAgents:\n  {agent_list}");
+    println!("\nBuilt-in skills:\n  {skill_list}");
     println!("\nIntegrations (use --X to enable, --no-X to disable):");
     print_help_option(
         "--workspace",
@@ -1111,7 +1114,7 @@ forwarding SSH, or exposing Git identity.
     print_help_option(
         "--config FILE",
         None,
-        "Load bare TOML with [ports], [mounts], [network], and/or [env]. Repeatable; [env] applies automatically.",
+        "Load bare TOML with [ports], [mounts], [network], [env], and/or [skills]. Repeatable; [env] and [skills] apply automatically.",
     );
 
     println!("\nPorts:");
@@ -1147,6 +1150,28 @@ forwarding SSH, or exposing Git identity.
         "--no-agent-mounts",
         None,
         "Mount no agent state, even for the launched agent.",
+    );
+
+    println!("\nSkills:");
+    print_help_option(
+        "--skills",
+        Some(fmt(want_skills)),
+        "Enable all built-in skills (default).",
+    );
+    print_help_option(
+        "--skills=SKILL[,SKILL...]",
+        None,
+        "Enable only these built-in skills; repeatable to accumulate.\nOnly the \"=\" form takes a list.",
+    );
+    print_help_option(
+        "--no-skills",
+        None,
+        "Disable all built-in skills (clears any earlier --skills=... list).",
+    );
+    print_help_option(
+        "--no-skills=SKILL[,SKILL...]",
+        None,
+        "Disable specific built-in skills.\nOnly the \"=\" form takes a list.",
     );
 
     println!("\nPodman / Environment:");
@@ -2118,6 +2143,12 @@ fn run() -> Result<i32> {
     let mut use_agents_md = true;
     let mut config_files: Vec<PathBuf> = Vec::new();
     let mut want_agent_mounts_mode = AgentMountsMode::Auto;
+    let skill_names = launch::parse_skill_catalog(
+        env::var("AGENT_SANDBOX_SKILL_CATALOG").ok().as_deref(),
+    );
+    let skill_list = skill_names.join(" ");
+    let mut cli_skills_ops: Vec<launch::SkillsOp> = Vec::new();
+    let mut cli_skills_allowlist_active = false;
     let mut want_proxy = false;
     let mut use_agents_network = false;
     let mut policies: Vec<String> = Vec::new();
@@ -2446,6 +2477,14 @@ fn run() -> Result<i32> {
             "--no-agents-md" => use_agents_md = false,
             "--agent-mounts" => want_agent_mounts_mode = AgentMountsMode::All,
             "--no-agent-mounts" => want_agent_mounts_mode = AgentMountsMode::None,
+            "--skills" => {
+                cli_skills_ops.push(launch::SkillsOp::EnableAll);
+                cli_skills_allowlist_active = false;
+            }
+            "--no-skills" => {
+                cli_skills_ops.push(launch::SkillsOp::DisableAll);
+                cli_skills_allowlist_active = true;
+            }
             "--proxy" => {
                 want_proxy = true;
                 use_agents_network = true;
@@ -2522,6 +2561,24 @@ fn run() -> Result<i32> {
                         }
                     }
                     want_agent_mounts_mode = AgentMountsMode::List(list_vec);
+                } else if let Some(list) = arg.strip_prefix("--skills=") {
+                    let parsed = match launch::parse_skills_list("--skills", list, &skill_names) {
+                        Ok(names) => names,
+                        Err(e) => fail(&e),
+                    };
+                    if cli_skills_allowlist_active {
+                        cli_skills_ops.push(launch::SkillsOp::AddEnabled(parsed));
+                    } else {
+                        cli_skills_ops.push(launch::SkillsOp::SetEnabled(parsed));
+                        cli_skills_allowlist_active = true;
+                    }
+                } else if let Some(list) = arg.strip_prefix("--no-skills=") {
+                    let parsed = match launch::parse_skills_list("--no-skills", list, &skill_names)
+                    {
+                        Ok(names) => names,
+                        Err(e) => fail(&e),
+                    };
+                    cli_skills_ops.push(launch::SkillsOp::Disable(parsed));
                 } else if arg == "--host-loopback-port" || arg.starts_with("--host-loopback-port=")
                 {
                     let value = match arg.strip_prefix("--host-loopback-port=") {
@@ -2672,8 +2729,10 @@ fn run() -> Result<i32> {
     let want_selinux = want_selinux.unwrap_or_else(selinux_is_enforcing);
 
     if want_help {
+        let want_skills = !launch::resolve_skills(&skill_names, &cli_skills_ops).is_empty();
         print_usage(
             &agent_list,
+            &skill_list,
             want_workspace,
             want_ssh,
             want_git,
@@ -2692,6 +2751,7 @@ fn run() -> Result<i32> {
             want_browser,
             want_mounts,
             &want_agent_mounts_mode,
+            want_skills,
         );
         std::process::exit(0);
     }
@@ -3064,6 +3124,20 @@ fn run() -> Result<i32> {
             }
         }
     }
+    let mut all_skills_ops = Vec::new();
+    if !config_text.is_empty() {
+        let configured_skills = match agents::parse_skills(&config_text, &skill_names) {
+            Ok(ops) => ops,
+            Err(e) => fail(&format!(
+                "agent-sandbox: invalid skills configuration in {}: {}",
+                config_source_summary, e
+            )),
+        };
+        all_skills_ops.extend(configured_skills);
+    }
+    all_skills_ops.extend(cli_skills_ops);
+    let enabled_skills = launch::resolve_skills(&skill_names, &all_skills_ops);
+    env_args.extend(launch::skills_env(&skill_names, &enabled_skills));
     let runtime_dir = env::var("XDG_RUNTIME_DIR")
         .unwrap_or_else(|_| format!("/run/user/{}", nix::unistd::getuid().as_raw()));
 
@@ -4188,6 +4262,7 @@ fn run() -> Result<i32> {
             .args(["-v", &format!("{}:/sidecar_policy:ro", sidecar_policy)])
             .args(&sidecar_extra_mounts)
             .args(["-e", "AGENT_SANDBOX_SKIP_NIX_INIT=1"])
+            .args(["-e", "AGENT_SANDBOX_SKILLS=none"])
             .args([
                 "-e",
                 &format!(

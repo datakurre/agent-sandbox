@@ -10,7 +10,7 @@
 - **SSH / GPG forwarding** — `--ssh` and `--gpg` forward host agent sockets; under `--proxy` they travel through a relay that keeps the firewall intact.
 - **Cooperative browser** — `agent-sandbox browser` starts a throwaway Chromium on your host behind an allow list of its own, defaulting to the ports your sandbox publishes and nothing else, so an agent can drive a visible browser over CDP without that being an unpoliced hole.
 - **Management CLI** — `agent-sandbox ctl` manages running sandboxes: inspect traffic, update policies live, attach a shell, and clean up leftovers.
-- **Built-in skills** — every agent gets `agent-sandbox`, `nix`, `nix-flake`, `devenv`, `browser`, `mailpit`, and `commit` skills baked into the image, so it already knows how the sandbox, proxy policy, cooperative browser, local agent mailbox, and required commit trailer work.
+- **Built-in skills** — every agent gets `agent-sandbox`, `browser`, `commit`, `devenv`, `mailpit`, `nix`, `nix-flake`, and `screencast` skills by default, so it already knows how the sandbox, proxy policy, cooperative browser, local agent mailbox, and required commit trailer work. Enable, narrow, or disable them per run with `--skills`/`--no-skills` or in TOML (`[skills]`).
 
 ## Prerequisites
 
@@ -88,6 +88,7 @@ agent-sandbox --workspace --browser -- claude
 | Publish a declared port | `--ports` + `[ports]` in `AGENTS.md` or a `--config` file |
 | Mount extra paths, or persist agent state | `--mounts` + `[mounts]` in `AGENTS.md` or a `--config` file, or `--agent-mounts` |
 | Set sandbox environment defaults | `[env]` in `AGENTS.md` or a `--config` file |
+| Select or disable built-in skills | `--skills=...` / `--no-skills[=...]` or `[skills]` in `AGENTS.md` / `--config` (all on by default) |
 | Ignore the workspace `AGENTS.md` for launcher config | `--no-agents-md` (explicit `--config` files remain active) |
 | Allow specific outbound network traffic | `--proxy` + `[network]` in `AGENTS.md` or a `--config` file |
 | Merge a reusable host-owned network policy | `--proxy --policy NAME` |
@@ -98,4 +99,4 @@ agent-sandbox --workspace --browser -- claude
 | Inject API credentials scoped to a route | `--secrets` + `--proxy` |
 | Let the agent drive a visible browser you can watch | run `agent-sandbox browser`, then relaunch with `--browser` |
 
-See [Usage & Flags](usage.md) for the complete flags reference, [Configuration](configuration.md) for `AGENTS.md`, `--config`, and `[env]` syntax, [Cooperative Browser](browser.md) for multi-user browser sessions, and [Trust Model](trust-model.md) for the security implications of each flag.
+See [Usage & Flags](usage.md) for the complete flags reference, [Configuration](configuration.md) for `AGENTS.md`, `--config`, `[env]`, and `[skills]` syntax, [Cooperative Browser](browser.md) for multi-user browser sessions, and [Trust Model](trust-model.md) for the security implications of each flag.

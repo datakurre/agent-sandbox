@@ -141,7 +141,7 @@ fn config_files_add_ports_and_network_rules_in_order() {
         )
         .file(
             "first.toml",
-            "[ports]\n\"3100\" = 3100\n[network]\nallowed_hosts = [\"first.example:443\"]\n",
+            "[ports]\n\"3100\" = 3100\n[network]\nallowed_hosts = [\"first.example:443\"]\n[skills]\ndisabled = [\"commit\"]\n",
         )
         .file(
             "second.toml",

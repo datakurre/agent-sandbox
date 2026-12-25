@@ -1,6 +1,6 @@
 # Configuration
 
-`AGENTS.md` in the root of a project can contain a fenced code block tagged `agent-sandbox` with TOML configuration. The launcher reads it when starting the sandbox and uses it to expose ports, bind host paths, set container environment variables, and enforce a network firewall policy. Repeatable `--config FILE` options add bare TOML configuration files with the same supported tables. Network policies can also be kept as reusable host-owned policy files.
+`AGENTS.md` in the root of a project can contain a fenced code block tagged `agent-sandbox` with TOML configuration. The launcher reads it when starting the sandbox and uses it to expose ports, bind host paths, set container environment variables, select built-in skills, and enforce a network firewall policy. Repeatable `--config FILE` options add bare TOML configuration files with the same supported tables. Network policies can also be kept as reusable host-owned policy files.
 
 Configurations must be written in TOML and placed inside a fenced code block tagged with `agent-sandbox`:
 
@@ -15,8 +15,8 @@ The launcher parses this configuration when starting the sandbox environment.
 ## Additional Configuration Files
 
 Pass one or more bare TOML files with `--config`. Each file can contain any
-combination of `[ports]`, `[mounts]`, `[network]`, and `[env]`; it does not need a
-Markdown code fence:
+combination of `[ports]`, `[mounts]`, `[network]`, `[env]`, and `[skills]`; it
+does not need a Markdown code fence:
 
 ```toml
 [ports]
@@ -29,10 +29,10 @@ allow = ["github.com:443"]
 The launcher reads the workspace `AGENTS.md` first, followed by `--config`
 files in command-line order. Port and network declarations combine under their
 existing strict validation rules, so duplicate port names and conflicting
-network rules refuse the launch; `[env]` uses the later-source precedence
-described below. The relevant opt-in flags still gate application: use
-`--ports` to publish declared ports, `--mounts` to apply mounts, and `--proxy`
-to enforce network rules.
+network rules refuse the launch; `[env]` and `[skills]` use the later-source
+precedence described below. The relevant opt-in flags still gate application:
+use `--ports` to publish declared ports, `--mounts` to apply mounts, and
+`--proxy` to enforce network rules.
 
 Use `--no-agents-md` to ignore the workspace file as a launcher configuration
 source while continuing to apply explicit `--config` files and host-owned
@@ -551,6 +551,56 @@ explicit `-e`/`--env` arguments take precedence over configuration. Use
 `--no-agents-md` to omit the workspace file while keeping explicit config
 files active.
 
+### `[skills]`
+
+`[skills]` selects which of the image's built-in skills are staged into
+`/home/user/.agents/skills`. Like `[env]`, it applies automatically whenever its
+configuration source is selected, with no separate opt-in flag; all built-in
+skills are enabled by default.
+
+Supported fields (specify at most one per `[skills]` table):
+
+- **`enabled`**: `true` (enable all built-in skills), `false` (disable all), or
+  a list of built-in skill names to enable exclusively (an empty list `[]`
+  disables all).
+- **`disabled`**: a list of built-in skill names to omit from the active set.
+
+#### Examples
+
+````markdown
+```toml agent-sandbox
+# Disable specific built-in skills while keeping the rest
+[skills]
+disabled = ["commit", "mailpit"]
+```
+````
+
+````markdown
+```toml agent-sandbox
+# Enable only an explicit allowlist of built-in skills
+[skills]
+enabled = ["agent-sandbox", "nix", "devenv"]
+```
+````
+
+````markdown
+```toml agent-sandbox
+# Disable all built-in skills
+[skills]
+enabled = false
+```
+````
+
+Validation is strict: unknown fields, specifying both `enabled` and `disabled`
+in the same `[skills]` table, duplicate entries within a list, wrong value
+types, and unknown skill names refuse the launch.
+
+Sources apply in order — `AGENTS.md` (unless `--no-agents-md`), then `--config`
+files in command-line order, then CLI flags (`--skills`, `--skills=...`,
+`--no-skills`, `--no-skills=...`). Later `disabled` entries narrow the active
+set further; a later `enabled` entry resets it. Explicit CLI flags always win
+over TOML configuration.
+
 ## Reusable Network Policies
 
 Policies are explicit, host-owned network policies stored under:
@@ -604,8 +654,8 @@ proxy, so `agent-sandbox browser --policy NAME` does not need a sandbox
 `--no-agents-md` options for its own configuration: it reads `[ports]` and
 `[network]` from `AGENTS.md` by default, then adds explicit config files.
 `--no-agents-md` omits only the workspace file; host-owned policies remain
-separate. Browser config does not apply `[mounts]` or inject `[env]` into the
-host Chromium process.
+separate. Browser config does not apply `[mounts]`, inject `[env]`, or stage
+`[skills]` for the host Chromium process.
 
 Live rules added during a session are not written back automatically. The exit
 summary prints a TOML block that can be added to `AGENTS.md` for project-specific

@@ -450,8 +450,11 @@ fn main() -> Result<()> {
         }
     }
 
-    // 9. Ensure skill compatibility symlinks exist inside home directory.
-    ensure_skills_symlinks(&home_path);
+    // 9. Stage enabled built-in skills and ensure tool compatibility symlinks.
+    if skip_nix_init != "1" {
+        setup_builtin_skills(&home_path);
+        ensure_skills_symlinks(&home_path);
+    }
 
     // 10. Leave the runtime environment somewhere `ctl attach` can find it.
     //
@@ -1275,8 +1278,139 @@ fn which(cmd: &str) -> Result<PathBuf, ()> {
     Err(())
 }
 
-fn ensure_skills_symlinks_impl(home_path: &Path, canonical_skills: &Path) {
+/// Immutable built-in skills baked into the image by `default.nix`.
+const BUILTIN_SKILLS_DIR: &str = "/share/agent-sandbox/skills";
+
+fn copy_dir_all(src: &Path, dst: &Path) -> io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_all(&from, &to)?;
+        } else if file_type.is_symlink() {
+            let target = fs::read_link(&from)?;
+            let _ = fs::remove_file(&to);
+            std::os::unix::fs::symlink(target, &to)?;
+        } else {
+            fs::copy(&from, &to)?;
+            if let Ok(meta) = fs::metadata(&to) {
+                let mut perms = meta.permissions();
+                perms.set_mode(perms.mode() | 0o200);
+                let _ = fs::set_permissions(&to, perms);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn setup_builtin_skills_with_device(
+    source_dir: &Path,
+    canonical_skills: &Path,
+    canonical_on_home_device: bool,
+    env_val: Option<&str>,
+) {
+    if !source_dir.is_dir() {
+        return;
+    }
+    // Never write into a host-mounted /home/user/.agents/skills directory.
+    if !canonical_on_home_device {
+        return;
+    }
+
+    let mut available: Vec<String> = match fs::read_dir(source_dir) {
+        Ok(entries) => entries
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect(),
+        Err(_) => return,
+    };
+    available.sort();
+
+    let selected: Vec<String> = match env_val.map(str::trim) {
+        None | Some("all") => available,
+        Some("") | Some("none") => Vec::new(),
+        Some(list) => {
+            let mut chosen = Vec::new();
+            for raw in list.split(',') {
+                let name = raw.trim();
+                if name.is_empty() {
+                    continue;
+                }
+                if name.contains('/') || name == "." || name == ".." || !available.iter().any(|a| a == name) {
+                    eprintln!(
+                        "entrypoint: warning: requested built-in skill '{}' is not present in image",
+                        name
+                    );
+                    continue;
+                }
+                if !chosen.iter().any(|c| c == name) {
+                    chosen.push(name.to_string());
+                }
+            }
+            chosen
+        }
+    };
+
+    if selected.is_empty() {
+        return;
+    }
+
+    if let Err(e) = fs::create_dir_all(canonical_skills) {
+        eprintln!(
+            "entrypoint: warning: could not create {}: {}",
+            canonical_skills.display(),
+            e
+        );
+        return;
+    }
+
+    for name in selected {
+        let dst = canonical_skills.join(&name);
+        // Preserve any user-mounted child skill (e.g. -v HOST:/home/user/.agents/skills/browser).
+        if fs::symlink_metadata(&dst).is_ok() {
+            continue;
+        }
+        let src = source_dir.join(&name);
+        if let Err(e) = copy_dir_all(&src, &dst) {
+            eprintln!(
+                "entrypoint: warning: failed to stage built-in skill '{}': {}",
+                name, e
+            );
+        }
+    }
+}
+
+fn setup_builtin_skills(home_path: &Path) {
+    let canonical_skills = home_path.join(".agents/skills");
+    let canonical_on_home_device = on_home_device(&canonical_skills, home_path);
+    let env_val = env::var("AGENT_SANDBOX_SKILLS").ok();
+    setup_builtin_skills_with_device(
+        Path::new(BUILTIN_SKILLS_DIR),
+        &canonical_skills,
+        canonical_on_home_device,
+        env_val.as_deref(),
+    );
+}
+
+fn ensure_skills_symlinks_with_device(
+    home_path: &Path,
+    canonical_skills: &Path,
+    canonical_on_home_device: bool,
+) {
     if !canonical_skills.exists() {
+        return;
+    }
+
+    let has_entries = fs::read_dir(canonical_skills)
+        .map(|mut entries| entries.next().is_some())
+        .unwrap_or(false);
+    // When built-in skills are disabled and no skills are mounted, do not
+    // create new symlinks inside host-persisted agent state directories.
+    if canonical_on_home_device && !has_entries {
         return;
     }
 
@@ -1303,7 +1437,9 @@ fn ensure_skills_symlinks_impl(home_path: &Path, canonical_skills: &Path) {
 }
 
 fn ensure_skills_symlinks(home_path: &Path) {
-    ensure_skills_symlinks_impl(home_path, Path::new("/home/user/.agents/skills"));
+    let canonical_skills = home_path.join(".agents/skills");
+    let canonical_on_home_device = on_home_device(&canonical_skills, home_path);
+    ensure_skills_symlinks_with_device(home_path, &canonical_skills, canonical_on_home_device);
 }
 
 #[cfg(test)]
@@ -1331,18 +1467,34 @@ mod tests {
     }
 
     #[test]
-    fn test_ensure_skills_symlinks_creates_symlink() {
+    fn test_ensure_skills_symlinks_creates_symlink_when_non_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let fake_canonical = tmp.path().join("canonical_skills");
+        fs::create_dir_all(fake_canonical.join("nix")).unwrap();
+
+        ensure_skills_symlinks_with_device(home, &fake_canonical, true);
+
+        let link = home.join(".gemini/config/skills");
+        assert!(fs::symlink_metadata(&link).is_ok());
+        assert_eq!(fs::read_link(&link).unwrap(), fake_canonical);
+    }
+
+    #[test]
+    fn test_ensure_skills_symlinks_skips_empty_container_dir_but_links_user_mount() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path();
         let fake_canonical = tmp.path().join("canonical_skills");
         fs::create_dir_all(&fake_canonical).unwrap();
 
-        ensure_skills_symlinks_impl(home, &fake_canonical);
+        // Empty container-fs directory: do not create symlinks.
+        ensure_skills_symlinks_with_device(home, &fake_canonical, true);
+        assert!(fs::symlink_metadata(home.join(".claude/skills")).is_err());
 
-        let link = home.join(".gemini/config/skills");
-        assert!(fs::symlink_metadata(&link).is_ok());
+        // Empty user-mounted directory: still link so user skills are discovered.
+        ensure_skills_symlinks_with_device(home, &fake_canonical, false);
         assert_eq!(
-            fs::read_link(&link).unwrap(),
+            fs::read_link(home.join(".claude/skills")).unwrap(),
             fake_canonical
         );
     }
@@ -1353,10 +1505,71 @@ mod tests {
         let home = tmp.path();
         let missing_canonical = tmp.path().join("nonexistent_skills");
 
-        ensure_skills_symlinks_impl(home, &missing_canonical);
+        ensure_skills_symlinks_with_device(home, &missing_canonical, true);
 
         let link = home.join(".gemini/config/skills");
         assert!(fs::symlink_metadata(&link).is_err());
+    }
+
+    #[test]
+    fn test_setup_builtin_skills_stages_all_none_and_subset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("source");
+        fs::create_dir_all(source.join("nix")).unwrap();
+        fs::write(source.join("nix/SKILL.md"), "# nix\n").unwrap();
+        fs::create_dir_all(source.join("commit/refs")).unwrap();
+        fs::write(source.join("commit/SKILL.md"), "# commit\n").unwrap();
+        fs::write(source.join("commit/refs/extra.md"), "extra\n").unwrap();
+
+        // Default (None) -> copies all skills recursively.
+        let dest_all = tmp.path().join("dest_all");
+        setup_builtin_skills_with_device(&source, &dest_all, true, None);
+        assert!(dest_all.join("nix/SKILL.md").is_file());
+        assert!(dest_all.join("commit/refs/extra.md").is_file());
+
+        // "none" -> copies nothing.
+        let dest_none = tmp.path().join("dest_none");
+        fs::create_dir_all(&dest_none).unwrap();
+        setup_builtin_skills_with_device(&source, &dest_none, true, Some("none"));
+        assert!(fs::read_dir(&dest_none).unwrap().next().is_none());
+
+        // Subset -> copies only requested skill.
+        let dest_sub = tmp.path().join("dest_sub");
+        setup_builtin_skills_with_device(&source, &dest_sub, true, Some("nix"));
+        assert!(dest_sub.join("nix/SKILL.md").is_file());
+        assert!(!dest_sub.join("commit").exists());
+    }
+
+    #[test]
+    fn test_setup_builtin_skills_preserves_user_mounts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("source");
+        fs::create_dir_all(source.join("nix")).unwrap();
+        fs::write(source.join("nix/SKILL.md"), "builtin\n").unwrap();
+        fs::create_dir_all(source.join("commit")).unwrap();
+        fs::write(source.join("commit/SKILL.md"), "builtin\n").unwrap();
+
+        // Child bind mount at /home/user/.agents/skills/nix is left untouched
+        // while other enabled skills are staged beside it.
+        let dest_child = tmp.path().join("dest_child");
+        fs::create_dir_all(dest_child.join("nix")).unwrap();
+        fs::write(dest_child.join("nix/SKILL.md"), "custom\n").unwrap();
+        setup_builtin_skills_with_device(&source, &dest_child, true, None);
+        assert_eq!(
+            fs::read_to_string(dest_child.join("nix/SKILL.md")).unwrap(),
+            "custom\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dest_child.join("commit/SKILL.md")).unwrap(),
+            "builtin\n"
+        );
+
+        // Full bind mount at /home/user/.agents/skills (not on home device) is
+        // never written to.
+        let dest_mounted = tmp.path().join("dest_mounted");
+        fs::create_dir_all(&dest_mounted).unwrap();
+        setup_builtin_skills_with_device(&source, &dest_mounted, false, None);
+        assert!(fs::read_dir(&dest_mounted).unwrap().next().is_none());
     }
 
     #[test]

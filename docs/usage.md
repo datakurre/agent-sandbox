@@ -99,7 +99,7 @@ Most flags in the table below have a corresponding `--no-flag` option (e.g., `--
 | Container runtime | `--krun-memory MiB` | Guest RAM (default `4096`). Values of 128 or below are rejected. |
 | Container runtime | `--krun-cpus N` | Guest vCPUs (1–16). Defaults to the host CPU affinity count. |
 | Configuration | `--no-agents-md` | Ignores launcher workspace config; explicit `--config` and `--policy` remain active. Does not hide the file from an agent when mounted. Current limitation: `--secrets` still reads `AGENTS.md` for secret requests. |
-| Configuration | `--config FILE` | Loads bare TOML with `[ports]`, `[mounts]`, `[network]`, and/or `[env]`. Repeatable; files follow `AGENTS.md` in command-line order. Environment values are injected automatically; later files replace earlier values, and explicit `-e`/`--env` wins. |
+| Configuration | `--config FILE` | Loads bare TOML with `[ports]`, `[mounts]`, `[network]`, `[env]`, and/or `[skills]`. Repeatable; files follow `AGENTS.md` in command-line order. `[env]` and `[skills]` apply automatically; later files override earlier values, and explicit CLI flags win. |
 | Network & firewall | `--proxy` | Isolates the container from the internet and routes HTTP(S)/SSH through a proxy enforcing `[network]` rules from `AGENTS.md` and `--config`, plus a matching `~/.config/agent-sandbox/policies/<agent>.toml` if one exists (unless `--no-policy` is given). Prints a per-host traffic summary when the session ends. See details below. |
 | Network & firewall | `--policy NAME` | For sandbox launches, merges a host-owned reusable network policy from `~/.config/agent-sandbox/policies/NAME.toml` additively with workspace configuration; requires `--proxy` and may be repeated. The browser subcommand uses its own proxy. |
 | Network & firewall | `--no-policy` | Keeps `--proxy` and workspace configuration from `AGENTS.md` and `--config`, but skips all selected and implicit host-owned policy files. A later `--policy NAME` re-enables them. |
@@ -111,6 +111,7 @@ Most flags in the table below have a corresponding `--no-flag` option (e.g., `--
 | Ports & mounts | `--host-loopback-port PORT` | Makes the host's `127.0.0.1:PORT` reachable at the sandbox's own `127.0.0.1:PORT`, and exports the list as `$AGENT_SANDBOX_HOST_PORTS`. Repeatable; takes `HOST:SANDBOX`. Refused under `--krun`. See below. |
 | Ports & mounts | `--mounts` | Honors `[mounts]` declarations from `AGENTS.md` and `--config` files; a source outside the workspace also needs the same entry in `trusted.toml`. |
 | Ports & mounts | `--agent-mounts` | Mounts every known agent's state; `--agent-mounts=a,b` mounts just those (plus any launched agent). |
+| Skills | `--skills` | Enables all built-in skills (on by default). `--skills=a,b` selects only those built-in skills and is repeatable to accumulate (`=` form required). `--no-skills` disables all built-in skills and clears any earlier `--skills=...` list; `--no-skills=a,b` disables only the named built-in skills. |
 
 A few flags are one-off pass-throughs rather than persistent toggles, so they have no `--no-flag` form:
 
@@ -448,7 +449,8 @@ When using Git inside the sandbox, be aware of how the integration flags interac
 
 ### Bundled OpenCode skills
 
-The image includes seven OpenCode skills at `/home/user/.agents/skills`:
+The image includes eight built-in skills, all enabled by default and staged into
+`/home/user/.agents/skills` at container startup:
 
 - `agent-sandbox` for the sandbox itself: recognising that it is running in one,
   what the firewall, the ephemeral home directory and the opt-in flags imply, and
@@ -468,6 +470,8 @@ The image includes seven OpenCode skills at `/home/user/.agents/skills`:
   ephemeral local mailbox.
 - `commit` for ensuring every assistant-created or amended Git commit includes
   an `Assisted-by: <tool> (<model>)` trailer.
+- `screencast` for recording, composing, and verifying multi-actor browser
+  walkthroughs with `robotframework-screencast`.
 
 Each skill is a `SKILL.md` with the common path plus reference files with
 advanced patterns. `nix-flake` additionally carries `uv2nix.md` (packaging
@@ -477,14 +481,31 @@ syntax, the `ctl` loop, live-versus-relaunch changes) and `secretspec.md`;
 `browser` carries `reference.md` (form filling, 25 fps video recording, the raw
 CDP fallback, and a debugging checklist).
 
-They are bundled into the image rather than mounted by the launcher. To use
-user-owned skills instead, mount a replacement tree with
-`--podman-args -v HOST:/home/user/.agents/skills --` or declare the mount in
-`AGENTS.md` under `[mounts]`. A more specific child mount can replace only one
-bundled skill. The canonical tree is also linked from
-`~/.claude/skills`, `~/.codex/skills`, `~/.copilot/skills`, `~/.cursor/skills`,
-`~/.gemini/skills`, and `~/.gemini/config/skills` for tools that use those
-discovery paths.
+All built-in skills are enabled by default and can be toggled from the command
+line or in TOML (`[skills]` in `AGENTS.md` or a `--config` file — see
+[Configuration](configuration.md#skills)):
+
+```sh
+agent-sandbox --no-skills opencode                       # disable all built-in skills
+agent-sandbox --skills=agent-sandbox,nix opencode        # enable only specific skills
+agent-sandbox --skills=nix --skills=devenv opencode      # repeated --skills=... accumulates
+agent-sandbox --no-skills=commit,mailpit opencode        # keep all except these
+agent-sandbox --skills=nix --no-skills --skills=browser  # reset earlier --skills=... first
+```
+
+Only the `=` form takes a list so a bare `--skills opencode` still launches
+`opencode`. Unknown skill names refuse the launch.
+
+To use user-owned skills instead, mount a replacement tree with
+`--podman-args -v HOST:/home/user/.agents/skills --` (or `-v HOST:/home/user/.agents/skills`)
+or declare the mount in `AGENTS.md` under `[mounts]`; the entrypoint detects the
+mount and leaves your directory untouched. A more specific child mount (for
+example `-v HOST:/home/user/.agents/skills/commit`) overrides only that skill
+and also coexists with `--no-skills`. When any skill is present or
+`/home/user/.agents/skills` is user-mounted, the entrypoint exposes the
+canonical tree through compatibility symlinks at `~/.claude/skills`,
+`~/.codex/skills`, `~/.copilot/skills`, `~/.cursor/skills`, `~/.gemini/skills`,
+and `~/.gemini/config/skills`.
 
 ## Managing running sandboxes
 

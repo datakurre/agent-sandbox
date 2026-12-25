@@ -942,3 +942,27 @@ fn the_new_config_wins_and_the_old_one_is_left_alone() {
     );
     out.run_call();
 }
+
+#[test]
+fn the_sidecar_disables_builtin_skill_staging() {
+    let agents_md = "\
+```toml agent-sandbox
+[network]
+allowed_hosts = [\"example.com:443\"]
+
+[skills]
+disabled = [\"commit\"]
+```
+";
+    let out = proxied_world()
+        .file("AGENTS.md", agents_md)
+        .run(&["--workspace", "--proxy", "opencode"]);
+    let sidecar = out.sidecar_call().expect("sidecar run call");
+    assert_eq!(sidecar.env_value("AGENT_SANDBOX_SKILLS"), Some("none"));
+    let sandbox = out.run_call();
+    let val = sandbox
+        .env_value("AGENT_SANDBOX_SKILLS")
+        .expect("sandbox skills subset");
+    assert!(!val.split(',').any(|s| s == "commit"), "{val}");
+    assert!(val.split(',').any(|s| s == "nix"), "{val}");
+}

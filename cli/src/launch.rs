@@ -7,6 +7,7 @@
 //! silently, because nothing observed the launcher's argv but podman.
 
 use anyhow::Result;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Mount options for the launcher's own writable binds.  Plain `rw` unless
@@ -508,6 +509,133 @@ pub fn policy_has_l7_rules(policy: &str) -> bool {
     policy.lines().any(|l| l.starts_with("allow_route\t"))
 }
 
+// ── Built-in skills ─────────────────────────────────────────────────────────
+
+/// Fallback catalog of built-in skills shipped under `./skills/`, used when the
+/// Nix wrapper did not export `AGENT_SANDBOX_SKILL_CATALOG` (e.g. raw binary or
+/// unit tests).  A unit test asserts this stays in sync with `./skills/`.
+pub const DEFAULT_BUILTIN_SKILLS: &[&str] = &[
+    "agent-sandbox",
+    "browser",
+    "commit",
+    "devenv",
+    "mailpit",
+    "nix",
+    "nix-flake",
+    "screencast",
+];
+
+/// Parse the comma-separated skill catalog from `AGENT_SANDBOX_SKILL_CATALOG`,
+/// falling back to `DEFAULT_BUILTIN_SKILLS` when unset or empty.
+pub fn parse_skill_catalog(raw: Option<&str>) -> Vec<String> {
+    if let Some(raw) = raw {
+        let parsed: BTreeSet<String> = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        if !parsed.is_empty() {
+            return parsed.into_iter().collect();
+        }
+    }
+    DEFAULT_BUILTIN_SKILLS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+/// One step in resolving which built-in skills are active for a launch.
+///
+/// Both TOML (`[skills]`) and CLI flags (`--skills` / `--no-skills`) compile to
+/// this algebra so precedence is a single ordered fold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkillsOp {
+    EnableAll,
+    DisableAll,
+    SetEnabled(Vec<String>),
+    AddEnabled(Vec<String>),
+    Disable(Vec<String>),
+}
+
+/// Validate and parse a comma-separated skill list from `--skills=...` or
+/// `--no-skills=...`.
+pub fn parse_skills_list(flag: &str, raw: &str, valid: &[String]) -> Result<Vec<String>, String> {
+    if raw.is_empty() {
+        return Err(format!(
+            "agent-sandbox: {} requires a comma-separated list of skill names (valid: {})",
+            flag,
+            valid.join(", ")
+        ));
+    }
+    let mut out = Vec::new();
+    for entry in raw.split(',') {
+        let name = entry.trim();
+        if name.is_empty() {
+            return Err(format!(
+                "agent-sandbox: {}: empty skill name in {:?}",
+                flag, raw
+            ));
+        }
+        if !valid.iter().any(|v| v == name) {
+            return Err(format!(
+                "agent-sandbox: {}: unknown skill '{}' (valid: {})",
+                flag,
+                name,
+                valid.join(", ")
+            ));
+        }
+        if !out.iter().any(|existing| existing == name) {
+            out.push(name.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// Apply `ops` in order, starting from all `valid` skills enabled.
+pub fn resolve_skills(valid: &[String], ops: &[SkillsOp]) -> Vec<String> {
+    let mut enabled: BTreeSet<String> = valid.iter().cloned().collect();
+    for op in ops {
+        match op {
+            SkillsOp::EnableAll => {
+                enabled = valid.iter().cloned().collect();
+            }
+            SkillsOp::DisableAll => {
+                enabled.clear();
+            }
+            SkillsOp::SetEnabled(names) => {
+                enabled = names.iter().cloned().collect();
+            }
+            SkillsOp::AddEnabled(names) => {
+                enabled.extend(names.iter().cloned());
+            }
+            SkillsOp::Disable(names) => {
+                for name in names {
+                    enabled.remove(name);
+                }
+            }
+        }
+    }
+    enabled.into_iter().collect()
+}
+
+/// The `-e AGENT_SANDBOX_SKILLS=...` fragment for the container entrypoint.
+///
+/// Omitted when all built-in skills are enabled (the default), `"none"` when
+/// empty, and a sorted comma-separated list when a proper subset is active.
+pub fn skills_env(valid: &[String], selected: &[String]) -> Vec<String> {
+    let all: BTreeSet<&str> = valid.iter().map(String::as_str).collect();
+    let active: BTreeSet<&str> = selected.iter().map(String::as_str).collect();
+    if active == all {
+        return Vec::new();
+    }
+    if active.is_empty() {
+        return env("AGENT_SANDBOX_SKILLS", "none");
+    }
+    let list = active.into_iter().collect::<Vec<_>>().join(",");
+    env("AGENT_SANDBOX_SKILLS", &list)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -766,5 +894,81 @@ mod tests {
             "allow_host github.com\nallow_port 443\ndefault deny\n"
         ));
         assert!(!policy_has_l7_rules(""));
+    }
+
+    #[test]
+    fn default_builtin_skills_matches_skills_directory() {
+        let skills_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skills");
+        let mut on_disk: Vec<String> = std::fs::read_dir(&skills_dir)
+            .unwrap_or_else(|e| panic!("failed to read {}: {}", skills_dir.display(), e))
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        on_disk.sort();
+        let expected: Vec<String> = DEFAULT_BUILTIN_SKILLS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        assert_eq!(
+            expected, on_disk,
+            "DEFAULT_BUILTIN_SKILLS in launch.rs drifted from ./skills/"
+        );
+    }
+
+    #[test]
+    fn skill_selection_ops_resolve_in_order() {
+        let valid: Vec<String> = ["agent-sandbox", "browser", "commit", "nix"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+
+        // Default: all enabled, env omitted.
+        let default = resolve_skills(&valid, &[]);
+        assert_eq!(default, valid);
+        assert!(skills_env(&valid, &default).is_empty());
+
+        // Disable all -> "none".
+        let none = resolve_skills(&valid, &[SkillsOp::DisableAll]);
+        assert!(none.is_empty());
+        assert_eq!(
+            skills_env(&valid, &none),
+            vec!["-e", "AGENT_SANDBOX_SKILLS=none"]
+        );
+
+        // Allowlist + accumulate + disable one.
+        let subset = resolve_skills(
+            &valid,
+            &[
+                SkillsOp::SetEnabled(vec!["nix".to_string()]),
+                SkillsOp::AddEnabled(vec!["browser".to_string(), "commit".to_string()]),
+                SkillsOp::Disable(vec!["commit".to_string()]),
+            ],
+        );
+        assert_eq!(subset, vec!["browser", "nix"]);
+        assert_eq!(
+            skills_env(&valid, &subset),
+            vec!["-e", "AGENT_SANDBOX_SKILLS=browser,nix"]
+        );
+
+        // Re-enabling all restores default (env omitted).
+        let restored = resolve_skills(&valid, &[SkillsOp::DisableAll, SkillsOp::EnableAll]);
+        assert_eq!(restored, valid);
+        assert!(skills_env(&valid, &restored).is_empty());
+    }
+
+    #[test]
+    fn parse_skills_list_validates_names_and_empty_entries() {
+        let valid: Vec<String> = ["commit", "nix"].iter().map(|s| (*s).to_string()).collect();
+        assert_eq!(
+            parse_skills_list("--skills", "nix,commit,nix", &valid).unwrap(),
+            vec!["nix", "commit"]
+        );
+        assert!(parse_skills_list("--skills", "", &valid).is_err());
+        assert!(parse_skills_list("--skills", "nix,", &valid).is_err());
+        assert!(parse_skills_list("--skills", "nix,,commit", &valid).is_err());
+        let err = parse_skills_list("--skills", "unknown", &valid).unwrap_err();
+        assert!(err.contains("unknown skill 'unknown'"), "{err}");
+        assert!(err.contains("commit, nix"), "{err}");
     }
 }

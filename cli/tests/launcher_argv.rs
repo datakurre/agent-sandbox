@@ -2484,3 +2484,189 @@ fn a_refused_gnupg_home_is_not_exported() {
         "gpg --export ran against a refused home"
     );
 }
+
+// ── --skills / --no-skills / [skills] ───────────────────────────────────────
+
+#[test]
+fn skills_are_all_enabled_by_default_without_an_extra_env_var() {
+    let out = World::new().run(&["opencode"]);
+    let run = out.run_call();
+    assert_eq!(run.env_value("AGENT_SANDBOX_SKILLS"), None);
+}
+
+#[test]
+fn no_skills_disables_all_builtin_skills() {
+    let out = World::new().run(&["--no-skills", "opencode"]);
+    let run = out.run_call();
+    assert_eq!(run.env_value("AGENT_SANDBOX_SKILLS"), Some("none"));
+}
+
+#[test]
+fn skills_equals_list_selects_and_accumulates_repeated_flags() {
+    let out = World::new().run(&[
+        "--skills=nix,devenv",
+        "--skills=browser",
+        "opencode",
+    ]);
+    let run = out.run_call();
+    assert_eq!(
+        run.env_value("AGENT_SANDBOX_SKILLS"),
+        Some("browser,devenv,nix")
+    );
+    assert_eq!(run.command(), vec!["opencode", "."]);
+}
+
+#[test]
+fn no_skills_and_skills_compose_left_to_right() {
+    // --no-skills resets earlier --skills=... so a wrapper default can be replaced.
+    let out = World::new().run(&[
+        "--skills=nix",
+        "--no-skills",
+        "--skills=browser",
+        "opencode",
+    ]);
+    assert_eq!(
+        out.run_call().env_value("AGENT_SANDBOX_SKILLS"),
+        Some("browser")
+    );
+
+    // --no-skills=SKILL removes specific skills; repeated flags accumulate removals.
+    let out = World::new().run(&[
+        "--no-skills=commit",
+        "--no-skills=mailpit",
+        "opencode",
+    ]);
+    let run = out.run_call();
+    let val = run.env_value("AGENT_SANDBOX_SKILLS").expect("subset env");
+    let parts: Vec<&str> = val.split(',').collect();
+    assert!(!parts.contains(&"commit"), "{val}");
+    assert!(!parts.contains(&"mailpit"), "{val}");
+    assert!(parts.contains(&"agent-sandbox"), "{val}");
+    assert!(parts.contains(&"nix"), "{val}");
+
+    // Removing a skill from an allowlist and then adding another works sequentially.
+    let out = World::new().run(&[
+        "--skills=nix,devenv",
+        "--no-skills=devenv",
+        "--skills=browser",
+        "opencode",
+    ]);
+    assert_eq!(
+        out.run_call().env_value("AGENT_SANDBOX_SKILLS"),
+        Some("browser,nix")
+    );
+
+    // Bare --skills re-enables all built-in skills (env omitted again).
+    let out = World::new().run(&["--no-skills", "--skills", "opencode"]);
+    assert_eq!(out.run_call().env_value("AGENT_SANDBOX_SKILLS"), None);
+
+    // Bare --skills followed by --skills=... starts a fresh allowlist.
+    let out = World::new().run(&["--skills", "--skills=nix", "opencode"]);
+    assert_eq!(
+        out.run_call().env_value("AGENT_SANDBOX_SKILLS"),
+        Some("nix")
+    );
+}
+
+#[test]
+fn bare_skills_flag_does_not_eat_the_agent_positional() {
+    let out = World::new().run(&["--skills", "opencode"]);
+    let run = out.run_call();
+    assert_eq!(run.command(), vec!["opencode", "."]);
+    assert_eq!(run.env_value("AGENT_SANDBOX_SKILLS"), None);
+}
+
+#[test]
+fn invalid_or_empty_skills_flags_refuse_launch() {
+    for args in [
+        vec!["--skills="],
+        vec!["--no-skills="],
+        vec!["--skills=nix,"],
+        vec!["--skills=nix,,devenv"],
+        vec!["--skills=does-not-exist"],
+        vec!["--no-skills=does-not-exist"],
+    ] {
+        let out = World::new().run(&args);
+        assert!(out.failed(), "{args:?} must fail");
+        assert!(!out.reached_podman_run(), "{args:?} must not start podman");
+    }
+}
+
+#[test]
+fn skills_table_in_agents_md_and_config_merges_with_cli_precedence() {
+    let agents_md = "```toml agent-sandbox\n[skills]\ndisabled = [\"commit\"]\n```\n";
+    let extra = "[skills]\ndisabled = [\"mailpit\"]\n";
+
+    // AGENTS.md + --config accumulate disables in source order.
+    let out = World::new()
+        .file("AGENTS.md", agents_md)
+        .file("extra.toml", extra)
+        .run(&["--config", "extra.toml", "opencode"]);
+    let run = out.run_call();
+    let val = run.env_value("AGENT_SANDBOX_SKILLS").expect("subset env");
+    assert!(!val.split(',').any(|s| s == "commit" || s == "mailpit"), "{val}");
+    assert!(val.split(',').any(|s| s == "nix"), "{val}");
+
+    // --no-agents-md skips AGENTS.md [skills] while keeping --config.
+    let out = World::new()
+        .file("AGENTS.md", agents_md)
+        .file("extra.toml", extra)
+        .run(&["--no-agents-md", "--config", "extra.toml", "opencode"]);
+    let run = out.run_call();
+    let val = run.env_value("AGENT_SANDBOX_SKILLS").expect("subset env");
+    assert!(val.split(',').any(|s| s == "commit"), "{val}");
+    assert!(!val.split(',').any(|s| s == "mailpit"), "{val}");
+
+    // CLI --skills=... overrides TOML cleanly and accumulates across CLI flags.
+    let out = World::new()
+        .file("AGENTS.md", agents_md)
+        .run(&["--skills=nix", "--skills=browser", "opencode"]);
+    assert_eq!(
+        out.run_call().env_value("AGENT_SANDBOX_SKILLS"),
+        Some("browser,nix")
+    );
+
+    // CLI --skills re-enables all even when AGENTS.md disabled them.
+    let out = World::new()
+        .file(
+            "AGENTS.md",
+            "```toml agent-sandbox\n[skills]\nenabled = false\n```\n",
+        )
+        .run(&["--skills", "opencode"]);
+    assert_eq!(out.run_call().env_value("AGENT_SANDBOX_SKILLS"), None);
+}
+
+#[test]
+fn unknown_skill_in_toml_refuses_launch() {
+    let out = World::new()
+        .file(
+            "AGENTS.md",
+            "```toml agent-sandbox\n[skills]\ndisabled = [\"nonexistent\"]\n```\n",
+        )
+        .run(&["opencode"]);
+    assert!(out.failed(), "unknown skill in TOML must refuse launch");
+    assert!(!out.reached_podman_run());
+    assert!(
+        out.stderr.contains("unknown skill 'nonexistent'"),
+        "stderr: {}",
+        out.stderr
+    );
+}
+
+#[test]
+fn help_lists_builtin_skills_and_reflects_skills_toggle() {
+    let out = World::new().run(&["--help"]);
+    assert_eq!(out.code, Some(0));
+    assert!(out.stdout.contains("Built-in skills:\n"), "{}", out.stdout);
+    assert!(out.stdout.contains("--skills") && out.stdout.contains("[on ]"), "{}", out.stdout);
+    assert!(out.stdout.contains("screencast"), "{}", out.stdout);
+
+    let out_off = World::new().run(&["--no-skills", "--help"]);
+    assert_eq!(out_off.code, Some(0));
+    let skills_line = out_off
+        .stdout
+        .lines()
+        .find(|line| line.trim_start().starts_with("--skills "))
+        .expect("--skills help line");
+    assert!(skills_line.contains("[off]"), "{skills_line}");
+}
