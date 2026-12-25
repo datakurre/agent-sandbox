@@ -18,7 +18,7 @@
 [
   {
     name = "opencode";
-    package = pkgs.opencode;
+    package = pkgs.llm-agents.opencode;
     # No ".": the bare command is opencode's TUI, whose `[project]` positional
     # already defaults to the cwd the sandbox starts it in -- and a positional is
     # in the way of `run` below.
@@ -62,7 +62,7 @@
   }
   {
     name = "claude";
-    package = pkgs.claude-code;
+    package = pkgs.llm-agents.claude-code;
     command = [ "claude" ];
     programmaticArgs = [
       "-p"
@@ -97,7 +97,7 @@
   }
   {
     name = "copilot";
-    package = pkgs.github-copilot-cli;
+    package = pkgs.llm-agents.copilot-cli;
     command = [ "copilot" ];
     # Piped stdin is Copilot's programmatic prompt. Do not pass -p: a prompt
     # value overrides stdin. -s suppresses session metadata in captured output.
@@ -128,7 +128,7 @@
   }
   {
     name = "antigravity";
-    package = pkgs.google-antigravity-cli;
+    package = pkgs.llm-agents.antigravity-cli;
     command = [
       "agy"
     ];
@@ -163,7 +163,7 @@
   }
   {
     name = "codex";
-    package = pkgs.codex;
+    package = pkgs.llm-agents.codex;
     # As with pi, no ".": `codex [OPTIONS] [PROMPT]` takes a prompt positional, not a
     # project directory, so the "." was reaching the model as codex's first turn.
     command = [
@@ -196,7 +196,7 @@
   }
   {
     name = "pi";
-    package = pkgs.callPackage ./pi-coding-agent.nix { };
+    package = pkgs.llm-agents.pi;
     # No "." here: pi's usage is
     # `pi [options] [@files...] [messages...]`, so a bare positional is a *message*, not
     # the project directory. pi works from the cwd the sandbox already puts it in. Passed

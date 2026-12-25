@@ -82,6 +82,7 @@ to them too:
 [network]
 allow = [
     "*.nixos.org:443",
+    "cache.numtide.com:443",
     "github.com:443,22",
     "index.crates.io:443",
     "static.rust-lang.org:443",

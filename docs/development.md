@@ -41,19 +41,16 @@ Add an entry to `agents.nix`. The entry drives:
 - the arguments that make it emit JSON instead of prose (`jsonArgs`), spliced
   in by the launcher's own `--json`.
 
-OpenCode is supplied by the `github:anomalyco/opencode` flake input and its
-upstream overlay, so `pkgs.opencode` in `agents.nix` resolves to that build. Its
-Nixpkgs input follows this flake's Nixpkgs input, keeping both overlays on one
-package set. The standalone package is available as `nix build .#opencode`.
-Run `make upgrade-opencode` to move the input to the highest stable
-`vMAJOR.MINOR.PATCH` release tag, refresh `flake.lock`, and build the package.
-If the release's x86_64-linux dependency hash is stale, the target records the
-hash Nix reports and retries the build.
-
-Codex is supplied by the `github:sadjow/codex-cli-nix` flake input and its
-upstream overlay, so `pkgs.codex` in `agents.nix` resolves to that build. Its
-Nixpkgs input follows this flake's Nixpkgs input as well. The standalone package
-is available as `nix build .#codex`.
+All six bundled agents (`opencode`, `claude-code`, `copilot-cli`,
+`antigravity-cli`, `codex`, and `pi`) are supplied by the
+`github:numtide/llm-agents.nix` flake input. `flake.nix` exposes that flake's
+pre-evaluated package set at `pkgs.llm-agents` without overriding its `nixpkgs`
+input, so builds pull pre-built binaries from `https://cache.numtide.com`
+instead of compiling agents from source. The Numtide binary cache is configured
+both in `flake.nix`'s `nixConfig` and in the image's `/etc/nix/nix.conf`. Each
+bundled agent is also exposed standalone as `nix build .#<pkg>` (`opencode`,
+`claude-code`, `copilot-cli`, `antigravity-cli`, `codex`, `pi`). Run
+`nix flake update llm-agents` to refresh the bundled agents.
 
 Two rules for the flag mappings, both there because the alternative is silent
 misbehaviour rather than an error:

@@ -1,27 +1,21 @@
 {
   description = "Sandboxed AI coding environment via podman";
 
+  nixConfig = {
+    extra-substituters = [ "https://cache.numtide.com" ];
+    extra-trusted-public-keys = [
+      "niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g="
+    ];
+  };
+
   inputs.nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
-  inputs.antigravity-nix = {
-    url = "github:jacopone/antigravity-nix";
-    inputs.nixpkgs.follows = "nixpkgs";
-  };
-  inputs.opencode = {
-    url = "github:anomalyco/opencode/v2.6.6";
-    inputs.nixpkgs.follows = "nixpkgs";
-  };
-  inputs.codex-cli-nix = {
-    url = "github:sadjow/codex-cli-nix";
-    inputs.nixpkgs.follows = "nixpkgs";
-  };
+  inputs.llm-agents.url = "github:numtide/llm-agents.nix";
 
   outputs =
     {
       self,
       nixpkgs,
-      antigravity-nix,
-      opencode,
-      codex-cli-nix,
+      llm-agents,
       ...
     }:
     let
@@ -38,25 +32,16 @@
           f (
             import nixpkgs {
               inherit system;
-              # claude-code and google-antigravity-cli are unfree.
+              # Keep unfree enabled for downstream catalog overrides that pull
+              # unfree agents from nixpkgs directly.
               config.allowUnfree = true;
               overlays = [
-                antigravity-nix.overlays.default
-                opencode.overlays.default
-                codex-cli-nix.overlays.default
-                # The upstream x86_64-linux node_modules hash can lag its
-                # release tag. `make upgrade-opencode` refreshes it from Nix's
-                # fixed-output mismatch and rebuilds the package.
-                (final: prev: {
-                  opencode = prev.opencode.override {
-                    node_modules =
-                      if final.stdenv.hostPlatform.system == "x86_64-linux" then
-                        prev.opencode.node_modules.override {
-                          hash = "sha256-sEpEq1jjM71fbwWG5+zAj7if8V97k7hrPAZiTOAGBcA=";
-                        }
-                      else
-                        prev.opencode.node_modules;
-                  };
+                # Expose numtide/llm-agents.nix's pre-evaluated package set under
+                # `pkgs.llm-agents` (matching `llm-agents.overlays.shared-nixpkgs`'s
+                # attribute path) while keeping its own pinned nixpkgs so builds
+                # hit https://cache.numtide.com instead of rebuilding from source.
+                (final: _prev: {
+                  llm-agents = llm-agents.packages.${final.stdenv.hostPlatform.system};
                 })
               ];
             }
@@ -76,14 +61,14 @@
         # `default` so a plain install does not carry a browser closure;
         # `agent-sandbox browser` from that install uses a Chromium on PATH.
         browser = default.passthru.browserLauncher;
-        # Exposed standalone (agents.nix already wires this into the image) so
-        # `nix build .#pi-coding-agent` can verify or update it without a full image
-        # rebuild.
-        pi-coding-agent = pkgs.callPackage ./pi-coding-agent.nix { };
-        # OpenCode from its upstream flake, also used by the bundled agent.
-        opencode = pkgs.opencode;
-        # Codex from its upstream flake, also used by the bundled agent.
-        codex = pkgs.codex;
+        # Bundled agents from numtide/llm-agents.nix, exposed standalone so they
+        # can be verified or built without a full image rebuild.
+        opencode = pkgs.llm-agents.opencode;
+        claude-code = pkgs.llm-agents.claude-code;
+        copilot-cli = pkgs.llm-agents.copilot-cli;
+        antigravity-cli = pkgs.llm-agents.antigravity-cli;
+        codex = pkgs.llm-agents.codex;
+        pi = pkgs.llm-agents.pi;
       });
 
       apps = lib.genAttrs systems (

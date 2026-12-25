@@ -25,14 +25,13 @@ agent-sandbox opencode -- devenv shell           # devenv shell replacing openco
 agent-sandbox --privileged opencode              # nested podman inside container
 ```
 
-`pi` is packaged as a real Nix derivation (`pi-coding-agent.nix`, `buildNpmPackage`
-against the published `@earendil-works/pi-coding-agent` npm tarball) baked into the
+`pi` is packaged by `numtide/llm-agents.nix` as a Nix derivation baked into the
 image the same as every other agent, not fetched at launch. It previously resolved
 through `npx -y @earendil-works/pi-coding-agent` at every run — depending on live,
 unauthenticated registry.npmjs.org access for a basic feature, and breaking outright on
-any registry hiccup (a transient `403`, seen in practice, not merely a hypothetical). The
-npm fetch now happens once, at image build time; a container launch needs no
-npm/network access to start `pi` at all, `--proxy` included.
+any registry hiccup (a transient `403`, seen in practice, not merely a hypothetical).
+Packaging it as a Nix derivation means a container launch needs no npm/network
+access to start `pi` at all, `--proxy` included.
 
 ### Override the container command
 
