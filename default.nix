@@ -401,8 +401,18 @@ let
       # /share/agent-sandbox/skills (and creates tool compatibility symlinks).
       # Keeping the directory present ensures pre-existing host symlinks such as
       # ~/.claude/skills -> /home/user/.agents/skills never dangle when all
-      # built-in skills are disabled.
+      # built-in skills are disabled.  Both directories must be world-writable
+      # (1777) like home/user because the image builds them as uid 0 while the
+      # container runs unprivileged under --userns=keep-id.
       mkdir -p home/user/.agents/skills
+      chmod 1777 home/user/.agents home/user/.agents/skills
+      # Antigravity mounts nested paths under .gemini/ and .gemini/config/
+      # without mounting those parent directories themselves.  Pre-create them
+      # as 1777 so Podman does not synthesize them as root-owned 0755, which
+      # would prevent the entrypoint from creating .gemini/skills and
+      # .gemini/config/skills symlinks.
+      mkdir -p home/user/.gemini/config
+      chmod 1777 home/user/.gemini home/user/.gemini/config
       mkdir -p workspace
       chmod 1777 workspace
       mkdir -p tmp

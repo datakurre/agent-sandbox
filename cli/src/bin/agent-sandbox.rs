@@ -472,6 +472,24 @@ fn ensure_nix_serve_keypair(home: &str) -> Option<(PathBuf, PathBuf)> {
     Some((secret_key, public_key))
 }
 
+/// Default `NIX_REMOTE` for host `nix-serve` when the caller did not set one.
+/// On multi-user Nix installations `/nix/var/nix/db/db.sqlite` is root-owned,
+/// so `nix-serve`'s Perl `Nix::Store` bindings fail with HTTP 500 unless told
+/// to talk to the daemon socket (matching NixOS's `services.nix-serve`).
+fn nix_serve_remote_for(
+    existing: Option<&std::ffi::OsStr>,
+    daemon_socket: &Path,
+) -> Option<&'static str> {
+    if existing.is_some() {
+        return None;
+    }
+    if daemon_socket.exists() {
+        Some("daemon")
+    } else {
+        None
+    }
+}
+
 /// Starts a fresh nix-serve for this session, bound to the host's own
 /// loopback on a port the kernel picks (so two sandboxes launched at once
 /// never race for the same one). Returns the child (for `CleanupGuard` to
@@ -489,15 +507,22 @@ fn spawn_nix_serve(secret_key: &Path) -> Result<(std::process::Child, u16), Stri
         .port();
     drop(reserved);
 
-    let mut child = ProcessCommand::new("nix-serve")
-        .args(["--listen", &format!("127.0.0.1:{}", port)])
+    let mut cmd = ProcessCommand::new("nix-serve");
+    cmd.args(["--listen", &format!("127.0.0.1:{}", port)])
         .env("NIX_SECRET_KEY_FILE", secret_key)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         // Starman forks workers. Isolate the process group so cleanup stops
         // the master and every worker rather than leaving a cache server behind.
-        .process_group(0)
+        .process_group(0);
+    if let Some(remote) = nix_serve_remote_for(
+        env::var_os("NIX_REMOTE").as_deref(),
+        Path::new("/nix/var/nix/daemon-socket/socket"),
+    ) {
+        cmd.env("NIX_REMOTE", remote);
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("could not spawn nix-serve: {}", e))?;
     let process_group = match i32::try_from(child.id()) {
@@ -635,11 +660,23 @@ fn stop_nix_serve(child: &mut std::process::Child) {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum NixServeProbe {
+    Ready,
+    NotListening,
+    Error(String),
+}
+
 /// Wait until nix-serve actually accepts connections. Merely spawning Starman
 /// is not enough: it can exit immediately if its bind fails, and the container
 /// must not receive a substituter URL that cannot answer.
-fn wait_for_nix_serve(child: &mut std::process::Child, port: u16) -> Result<(), String> {
+fn wait_for_nix_serve(
+    child: &mut std::process::Child,
+    port: u16,
+    mut on_tick: impl FnMut(),
+) -> Result<(), String> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut last_error: Option<String> = None;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -649,33 +686,63 @@ fn wait_for_nix_serve(child: &mut std::process::Child, port: u16) -> Result<(), 
             Ok(None) => {}
         }
 
-        if probe_nix_serve(port) {
-            return Ok(());
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let read_timeout = remaining.min(std::time::Duration::from_secs(1));
+        if !read_timeout.is_zero() {
+            match probe_nix_serve_with_timeout(port, read_timeout) {
+                NixServeProbe::Ready => return Ok(()),
+                NixServeProbe::NotListening => {}
+                NixServeProbe::Error(err) => last_error = Some(err),
+            }
         }
 
         if std::time::Instant::now() >= deadline {
-            return Err("nix-serve did not start listening within 5 seconds".to_string());
+            return match last_error {
+                Some(err) => Err(format!(
+                    "nix-serve did not become ready within 5 seconds ({})",
+                    err
+                )),
+                None => Err("nix-serve did not start listening within 5 seconds".to_string()),
+            };
         }
+        on_tick();
         thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
-fn probe_nix_serve(port: u16) -> bool {
+#[cfg(test)]
+fn probe_nix_serve(port: u16) -> NixServeProbe {
+    probe_nix_serve_with_timeout(port, std::time::Duration::from_secs(1))
+}
+
+fn probe_nix_serve_with_timeout(port: u16, read_timeout: std::time::Duration) -> NixServeProbe {
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut stream) =
         TcpStream::connect_timeout(&address, std::time::Duration::from_millis(100))
     else {
-        return false;
+        return NixServeProbe::NotListening;
     };
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(250)));
-    if stream
+    let _ = stream.set_read_timeout(Some(read_timeout));
+    if let Err(err) = stream
         .write_all(b"GET /nix-cache-info HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
-        .is_err()
     {
-        return false;
+        return NixServeProbe::Error(format!("write failed: {}", err));
     }
     let mut response = String::new();
-    stream.read_to_string(&mut response).is_ok() && nix_cache_info_response_ok(&response)
+    if let Err(err) = stream.read_to_string(&mut response) {
+        return NixServeProbe::Error(format!("read failed: {}", err));
+    }
+    if nix_cache_info_response_ok(&response) {
+        NixServeProbe::Ready
+    } else {
+        let status = response
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .unwrap_or("empty response");
+        NixServeProbe::Error(format!("unexpected /nix-cache-info response: {}", status))
+    }
 }
 
 fn nix_cache_info_response_ok(response: &str) -> bool {
@@ -1630,7 +1697,7 @@ impl CleanupGuard {
                         let covers_ssh = port_part.as_deref().map(agents::ports_include_ssh).unwrap_or(false);
                         if is_ip_or_cidr || covers_ssh {
                             host.to_string()
-                        } else if !path.is_empty() && path != "/**" {
+                        } else if !path.is_empty() {
                             let path_with_slash = if path.starts_with('/') {
                                 path.to_string()
                             } else {
@@ -1638,7 +1705,7 @@ impl CleanupGuard {
                             };
                             format!("{} {}{}", m, host, path_with_slash)
                         } else {
-                            format!("{} {}", m, host)
+                            format!("{} {}/**", m, host)
                         }
                     }
                     _ => host.to_string(),
@@ -1785,10 +1852,14 @@ impl CleanupGuard {
         println!("\n  live network rules added during this session:");
         if self.policies.is_empty() {
             println!(
-                "  Add this TOML to AGENTS.md if these rules should persist for this project:\n"
+                "  Add this TOML to AGENTS.md if these rules should persist for this project\n\
+                 \x20 (for HTTP/HTTPS hosts, prefer L7 routes like \"GET domain:443/**\"):\n"
             );
         } else {
-            println!("  Add this TOML to AGENTS.md for this project, or merge it into a reusable policy:\n");
+            println!(
+                "  Add this TOML to AGENTS.md for this project, or merge it into a reusable policy\n\
+                 \x20 (for HTTP/HTTPS hosts, prefer L7 routes like \"GET domain:443/**\"):\n"
+            );
         }
         print!("{}", toml);
         println!();
@@ -3888,25 +3959,35 @@ fn run() -> Result<i32> {
         let store_path =
             env::var("AGENT_SANDBOX_NIX_STORE").unwrap_or_else(|_| "/nix/store".to_string());
         if !Path::new(&store_path).is_dir() {
+            cleanup_guard.clear_status();
             eprintln!(
                 "agent-sandbox: --nix: no host Nix store found at {}; continuing without the host cache.",
                 store_path
             );
         } else if let Some(internal_port) = choose_nix_serve_internal_port(&want_host_ports) {
             match ensure_nix_serve_keypair(&home) {
-                None => eprintln!(
-                    "agent-sandbox: --nix: could not prepare a nix-serve signing key under {}/.local/share/agent-sandbox/nix-serve; continuing without the host Nix cache.",
-                    home
-                ),
+                None => {
+                    cleanup_guard.clear_status();
+                    eprintln!(
+                        "agent-sandbox: --nix: could not prepare a nix-serve signing key under {}/.local/share/agent-sandbox/nix-serve; continuing without the host Nix cache.",
+                        home
+                    );
+                }
                 Some((secret_key, public_key)) => {
                     match spawn_nix_serve(&secret_key) {
-                        Err(error) => eprintln!(
-                            "agent-sandbox: --nix: {}; continuing without the host Nix cache.",
-                            error
-                        ),
+                        Err(error) => {
+                            cleanup_guard.clear_status();
+                            eprintln!(
+                                "agent-sandbox: --nix: {}; continuing without the host Nix cache.",
+                                error
+                            );
+                        }
                         Ok((mut child, host_port)) => {
-                            if let Err(error) = wait_for_nix_serve(&mut child, host_port) {
+                            if let Err(error) = wait_for_nix_serve(&mut child, host_port, || {
+                                cleanup_guard.tick_status("starting sandbox");
+                            }) {
                                 stop_nix_serve(&mut child);
+                                cleanup_guard.clear_status();
                                 eprintln!(
                                     "agent-sandbox: --nix: {}; continuing without the host Nix cache.",
                                     error
@@ -3915,6 +3996,7 @@ fn run() -> Result<i32> {
                                 match fs::read_to_string(&public_key) {
                                     Err(error) => {
                                         stop_nix_serve(&mut child);
+                                        cleanup_guard.clear_status();
                                         eprintln!(
                                             "agent-sandbox: --nix: could not read {}: {}; continuing without the host Nix cache.",
                                             public_key.display(),
@@ -3940,6 +4022,7 @@ fn run() -> Result<i32> {
                 }
             }
         } else {
+            cleanup_guard.clear_status();
             eprintln!(
                 "agent-sandbox: --nix: no unused sandbox loopback port is available; continuing without the host Nix cache."
             );
@@ -3996,6 +4079,7 @@ fn run() -> Result<i32> {
                 hp.host,
             );
             if Some(hp.sandbox) != nix_internal_port {
+                cleanup_guard.clear_status();
                 eprintln!(
                     "agent-sandbox: 127.0.0.1:{} in the sandbox reaches the host's 127.0.0.1:{}",
                     hp.sandbox, hp.host
@@ -4008,6 +4092,7 @@ fn run() -> Result<i32> {
             if Some(hp.sandbox) != nix_internal_port
                 && TcpStream::connect(("127.0.0.1", hp.host)).is_err()
             {
+                cleanup_guard.clear_status();
                 eprintln!(
                     "               (nothing is listening there yet; it will connect when there is)"
                 );
@@ -4018,6 +4103,7 @@ fn run() -> Result<i32> {
             .iter()
             .any(|port| Some(port.sandbox) != nix_internal_port);
         if want_proxy && has_user_host_ports {
+            cleanup_guard.clear_status();
             eprintln!(
                 "agent-sandbox: warning: a mapped host port is outside the egress policy.  The"
             );
@@ -4026,6 +4112,7 @@ fn run() -> Result<i32> {
             );
         }
         if want_proxy && nix_internal_port.is_some() {
+            cleanup_guard.clear_status();
             eprintln!(
                 "agent-sandbox: --nix host-cache requests use a local read-only binary cache outside proxy accounting."
             );
@@ -4185,6 +4272,7 @@ fn run() -> Result<i32> {
         }
 
         if !launch::policy_has_allow_rules(&policy_file_content) {
+            cleanup_guard.clear_status();
             eprintln!("agent-sandbox: --proxy is active with no allow rules.");
             eprintln!("               Use 'agent-sandbox ctl tui' to allow connections live,");
             eprintln!("               or declare a [network] allow list in AGENTS.md.");
@@ -4219,10 +4307,12 @@ fn run() -> Result<i32> {
                 Err(e) => return refuse(e.to_string().trim_end()),
             };
             if resolved_secrets.is_empty() {
+                cleanup_guard.clear_status();
                 eprintln!(
                     "agent-sandbox: --secrets resolved no bindings; nothing will be injected."
                 );
             } else {
+                cleanup_guard.clear_status();
                 for secret in &resolved_secrets {
                     eprintln!("agent-sandbox: secret: injected {}", secret.name);
                 }
@@ -4345,6 +4435,7 @@ fn run() -> Result<i32> {
 
         let degraded_path = format!("{}/egress-degraded", sidecar_shared);
         if Path::new(&degraded_path).exists() {
+            cleanup_guard.clear_status();
             eprintln!("agent-sandbox: warning: the proxy could not resolve names at startup");
             if let Ok(msg) = fs::read_to_string(&degraded_path) {
                 for line in msg.lines() {
@@ -4962,8 +5053,49 @@ mod tests {
                 )
                 .unwrap();
         });
-        assert!(probe_nix_serve(port));
+        assert_eq!(probe_nix_serve(port), NixServeProbe::Ready);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn nix_serve_probe_reports_http_errors() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 256];
+            let _ = stream.read(&mut request);
+            stream
+                .write_all(b"HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\nboom\n")
+                .unwrap();
+        });
+        assert_eq!(
+            probe_nix_serve(port),
+            NixServeProbe::Error(
+                "unexpected /nix-cache-info response: HTTP/1.1 500 Internal Server Error"
+                    .to_string()
+            )
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn nix_serve_defaults_to_daemon_when_socket_exists_and_remote_unset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("missing-socket");
+        let present = tmp.path().join("socket");
+        fs::write(&present, "").unwrap();
+
+        assert_eq!(nix_serve_remote_for(None, &missing), None);
+        assert_eq!(nix_serve_remote_for(None, &present), Some("daemon"));
+        assert_eq!(
+            nix_serve_remote_for(Some(std::ffi::OsStr::new("")), &present),
+            None
+        );
+        assert_eq!(
+            nix_serve_remote_for(Some(std::ffi::OsStr::new("local")), &present),
+            None
+        );
     }
 
     fn browser(name: &str, cdp_port: u16) -> ctl::browser::Instance {
@@ -5201,7 +5333,7 @@ mod tests {
 
         let summary = guard.collect_network_summary();
         let proposed = summary.get("proposed_policy").and_then(|p| p.as_str()).unwrap();
-        assert!(proposed.contains("\"GET codeload.github.com:443\""), "{proposed}");
+        assert!(proposed.contains("\"GET codeload.github.com:443/**\""), "{proposed}");
         assert!(proposed.contains("\"GET api.github.com:443/repos/octocat/Hello-World\""), "{proposed}");
         assert!(proposed.contains("\"POST package.elm-lang-org:443/all-packages\""), "{proposed}");
         assert!(proposed.contains("\"example.com:443\""), "{proposed}");

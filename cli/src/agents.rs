@@ -1756,17 +1756,12 @@ fn network_toml(emit: &ProxyConfig, reach: &ProxyConfig) -> String {
             unique.join(",")
         };
 
-        let entry = if path_pattern == DEFAULT_ROUTE_PATH {
-            format!("{} {}", methods_str, host)
+        let path = if path_pattern.starts_with('/') {
+            path_pattern
         } else {
-            let path = if path_pattern.starts_with('/') {
-                path_pattern
-            } else {
-                format!("/{}", path_pattern)
-            };
-            format!("{} {}{}", methods_str, host, path)
+            format!("/{}", path_pattern)
         };
-        allow.push(entry);
+        allow.push(format!("{} {}{}", methods_str, host, path));
     }
 
     allow.sort();
@@ -1997,7 +1992,7 @@ mod export_tests {
         );
         assert!(toml.contains("\"GET,POST api.example.com:443/v1/**\""), "{toml}");
         assert!(
-            toml.contains("\"GET *.example.org:8443,9443\""),
+            toml.contains("\"GET *.example.org:8443,9443/**\""),
             "{toml}"
         );
         // Folded into the routes, not left beside them as a plain entry.
@@ -2226,7 +2221,7 @@ mod export_tests {
     }
 
     #[test]
-    fn export_default_path_omission_vs_retention() {
+    fn export_keeps_explicit_default_wildcard_path() {
         let (first, toml, second) = export_round_trip(
             "```agent-sandbox\n[network]\n\
              allowed_hosts = [\n\
@@ -2235,7 +2230,7 @@ mod export_tests {
                  \"POST api.example.com:443/v1/**\",\n\
              ]\n```\n",
         );
-        assert!(toml.contains("\"GET codeload.github.com:443\""), "{toml}");
+        assert!(toml.contains("\"GET codeload.github.com:443/**\""), "{toml}");
         assert!(toml.contains("\"GET api.github.com:443/\""), "{toml}");
         assert!(toml.contains("\"POST api.example.com:443/v1/**\""), "{toml}");
         assert!(!toml.contains("allowed_routes"), "{toml}");
@@ -2291,7 +2286,7 @@ mod export_tests {
                  \"POST package.elm-lang-org:443/all-packages\",\n\
              ]\n```\n",
         );
-        assert!(toml.contains("\"GET package.elm-lang-org:443\""), "{toml}");
+        assert!(toml.contains("\"GET package.elm-lang-org:443/**\""), "{toml}");
         assert!(toml.contains("\"POST package.elm-lang-org:443/all-packages\""), "{toml}");
         assert!(!toml.contains("allowed_routes"), "{toml}");
         assert_eq!(sorted_lines(&first), sorted_lines(&second), "{toml}");

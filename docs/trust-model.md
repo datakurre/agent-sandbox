@@ -296,7 +296,7 @@ not *whether* arbitrary data can leave or a chosen origin can be reached through
   [network]
   # Force the MITM path so the tunnel is pinned to this host (closes CDN fronting),
   # without otherwise restricting its traffic.
-  allow = ["* channels.nixos.org:443"]
+  allow = ["* channels.nixos.org:443/**"]
   ```
 
   This decrypts the host at the proxy: a session CA is mounted and trusted in-sandbox

@@ -62,3 +62,14 @@ assert_contains "$out" "/home/user/.agents/skills" "child mount still gets compa
 
 out="$(sandbox_run --skills=nix -v "$custom:/home/user/.agents/skills/nix:ro" -- bash -c 'cat /home/user/.agents/skills/nix/SKILL.md')"
 assert_eq "custom-marker" "$out" "child mount overrides built-in skill of the same name"
+
+# 7. Nested mounts under ~/.gemini (as used by antigravity) keep parent dirs
+#    writable so .gemini/skills and .gemini/config/skills symlinks succeed.
+gemini_cli="$tmp/antigravity-cli"
+gemini_projects="$tmp/projects"
+mkdir -p "$gemini_cli" "$gemini_projects"
+out="$(sandbox_run \
+  -v "$gemini_cli:/home/user/.gemini/antigravity-cli" \
+  -v "$gemini_projects:/home/user/.gemini/config/projects" \
+  -- bash -c 'readlink /home/user/.gemini/skills && readlink /home/user/.gemini/config/skills')"
+assert_eq $'/home/user/.agents/skills\n/home/user/.agents/skills' "$out" "nested .gemini mounts still get skill symlinks"

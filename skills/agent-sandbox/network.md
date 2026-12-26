@@ -109,17 +109,20 @@ built-in private and loopback ranges.
 
 `AGENTS.md` configuration lives in a fenced block tagged `agent-sandbox`.
 Repeated `--config FILE` arguments accept the same supported configuration
-tables as bare TOML:
+tables as bare TOML. Prefer L7 short-form entries `"VERB domain:port/**"` (or a
+narrower path) in `allow` by default for HTTP/HTTPS hosts; reserve bare
+`"domain:port"` entries for SSH (`:22`), IP/CIDR targets, or non-HTTP /
+HTTP/2-only tunnels:
 
 ````markdown
 ```toml agent-sandbox
 [network]
 allow = [
   "github.com:22",
-  "github.com:443",
-  "*.githubusercontent.com:443",
-  "registry.npmjs.org:443",
-  "cache.nixos.org:443",
+  "GET,POST github.com:443/**",
+  "GET *.githubusercontent.com:443/**",
+  "GET registry.npmjs.org:443/**",
+  "GET cache.nixos.org:443/**",
 ]
 ```
 ````
@@ -148,8 +151,28 @@ Semantics that decide whether a rule works:
 
 ### L7 routes
 
-`[[network.allowed_routes]]` restricts an HTTPS host by method and path, and is
-also how a secret is bound to a route:
+For HTTP/HTTPS hosts, prefer L7 short-form entries straight in `allow`
+(with `allowed_hosts` supported as a legacy synonym) as
+`METHODS DOMAIN[:PORTS]/PATH`, defaulting to `"VERB domain:port/**"` when the
+whole host path tree is needed:
+
+```toml
+[network]
+allow = [
+  "GET,POST api.example.com:443/v1/**",  # two routes, GET and POST
+  "GET registry.npmjs.org:443/**",       # GET only, every path
+  "api.example.net:8443/v2/**",          # every method, under /v2/
+]
+```
+
+Methods are separated by commas alone, then whitespace before the domain. `*`
+matches one path segment, `**` matches several. Omitting the path defaults to
+`/**`, and `agent-sandbox ctl policy export` (and the exit summary) always
+render the explicit `"METHOD host:port/**"` form; omitting the method list
+defaults to `*`. A route that injects a secret, names an IP address, or covers
+port 22 still requires the table form (`[[network.allowed_routes]]`), while all
+other domain routes should be written and exported as short-form entries in
+`allow`:
 
 ```toml
 [[network.allowed_routes]]
@@ -161,11 +184,11 @@ header = "Authorization"     # optional
 prefix = "Bearer "           # optional
 ```
 
-`*` matches one path segment, `**` matches several. A host carrying any L7 rule
-is **TLS-terminated** by the proxy so it can see the method and path; hosts
-without one stay an opaque `CONNECT` tunnel. That interception is why an L7 rule
-added mid-session produces certificate errors — the session CA is mounted at
-launch, so a live-added route has nothing behind it.
+A host carrying any L7 rule is **TLS-terminated** by the proxy so it can see the
+method and path; hosts without one stay an opaque `CONNECT` tunnel. That
+interception is why an L7 rule added mid-session produces certificate errors —
+the session CA is mounted at launch, so a live-added route has nothing behind
+it.
 
 A route restricts the **whole domain** at the proxy, not just the port in its
 `host`. Once any rule matches a host — `*.example.com` matches `example.com` and
@@ -177,23 +200,6 @@ what a live-added route gets on 443, having no session CA behind it). An
 the subdomain that needs it. The SSH relay is unaffected: it checks only the
 port-22 entry.
 
-Non-secret domain routes are preferred in short form straight in `allow`
-(with `allowed_hosts` supported as a legacy synonym) as `METHODS DOMAIN[:PORTS][/PATH]`:
-
-```toml
-[network]
-allow = [
-  "GET,POST api.example.com:443/v1/**",  # two routes, GET and POST
-  "GET registry.npmjs.org:443",          # GET only, every path
-  "api.example.net:8443/v2/**",          # every method, under /v2/
-]
-```
-
-Methods are separated by commas alone, then whitespace before the domain. No
-path means `/**` (and exports as `"METHOD host:port"`); no method list means `*`.
-A route that injects a secret, names an IP address, or covers port 22 still
-requires the table form (`[[network.allowed_routes]]`), but all other domain
-routes are written and exported as short-form entries in `allow`.
 A route on an IPv4 address filters plain HTTP only: HTTPS to an address is denied
 (`sni-missing`), since there is no server name to pin. A CIDR block or an IPv6
 address cannot carry a route at all.

@@ -137,9 +137,9 @@ Two facts shape the message you write:
 A good escalation is specific, minimal, and offers both the temporary and the
 durable fix:
 
-> I need `api.example.com:443`, which the sandbox firewall is denying (403 from
-> the proxy, no response body). To unblock this session, run on your host, from
-> the project directory:
+> I need read access to `api.example.com:443`, which the sandbox firewall is
+> denying (403 from the proxy, no response body). To unblock this session, run
+> on your host, from the project directory:
 >
 > ```sh
 > agent-sandbox ctl policy allow api.example.com:443
@@ -150,15 +150,21 @@ durable fix:
 > ````markdown
 > ```toml agent-sandbox
 > [network]
-> allow = ["api.example.com:443"]
+> allow = [
+>   "GET api.example.com:443/**",
+> ]
 > ```
 > ````
 >
-> For an HTTP endpoint that only needs specific methods or paths, prefer short-form
-> routes straight in `allow` (e.g. `allow = ["GET api.example.com:443/v1/**"]`).
+> Prefer L7 short-form entries `"VERB domain:port/**"` (or a narrower path such
+> as `"GET api.example.com:443/v1/**"`) in `allow` by default for HTTP/HTTPS
+> endpoints, rather than bare `"domain:port"` tunnels. Use plain `"domain:port"`
+> only when non-HTTP or opaque tunnel access is genuinely needed (for example
+> SSH `"github.com:22"`, IP/CIDR entries, or HTTP/2-only endpoints).
 
-Ask for the narrowest rule that unblocks the task — one host and port, not `"*"`.
-If you genuinely need several, list them with a reason each.
+Ask for the narrowest rule that unblocks the task — specific HTTP verb(s), one
+host, port, and path (or `/**`), never `"*"`. If you genuinely need several,
+list them with a reason each.
 
 ## Boundary discipline
 

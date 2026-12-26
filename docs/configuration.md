@@ -253,9 +253,10 @@ and `ctl policy allow --method` take domains only.
 ```toml agent-sandbox
 [network]
 allow = [
-    "github.com:443",
-    "*.pypi.org:443",
-    "10.0.0.0/8:80"
+    "GET,POST github.com:443/**",
+    "GET *.pypi.org:443/**",
+    "GET registry.npmjs.org:443/**",
+    "10.0.0.0/8:80",
 ]
 
 # Allow HEAD and GET requests to specific endpoints and inject a secret token
@@ -266,11 +267,6 @@ path = "/user/repos"
 secret = "GITHUB_TOKEN"
 header = "Authorization"
 prefix = "Bearer "
-
-# Read-only access to the npm registry: any path, GET only
-[[network.allowed_routes]]
-host = "registry.npmjs.org:443"
-method = "GET"
 
 # OpenCode Zen: Programmatic agent inference injection
 [[network.allowed_routes]]
@@ -292,10 +288,10 @@ with a method list before the domain, a path after it, or both:
 ```toml agent-sandbox
 [network]
 allow = [
-    "github.com:443",                         # a plain allow entry
+    "github.com:22",                          # a plain allow entry (SSH)
     "POST *.example.com:443/foo/*",           # one route
     "GET,POST *.example.com:80,443/foo/**",   # one route per method
-    "GET registry.npmjs.org:443",             # GET only, every path
+    "GET registry.npmjs.org:443/**",          # GET only, every path
     "api.example.net:8443/v2/**",             # every method, under /v2/
 ]
 ```
@@ -319,9 +315,9 @@ single IPv4 address (plain HTTP only, see above): a short-form route names a
 domain, not an IP, a CIDR block or `*`. Its ports must not cover 22 either,
 since a route is HTTP; write `"host:22"` as an entry of its own for SSH.
 `agent-sandbox ctl policy export` preserves this preference: it exports non-secret
-domain routes as short-form entries in `allow` (omitting default `/**`
-paths), leaving only secret routes, IP routes, or routes covering port 22 as
-`[[network.allowed_routes]]` tables.
+domain routes as short-form entries in `allow` (with explicit paths such as
+`"GET domain:443/**"`), leaving only secret routes, IP routes, or routes covering
+port 22 as `[[network.allowed_routes]]` tables.
 
 #### The trusted config
 
