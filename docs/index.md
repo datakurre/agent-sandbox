@@ -36,8 +36,7 @@ agent-sandbox ctl load
 ```
 
 Bundled agents come from `github:numtide/llm-agents.nix`, whose binary cache
-(`https://cache.numtide.com`) is declared in `flake.nix`'s `nixConfig` and
-pre-configured in the image's `/etc/nix/nix.conf`. Accept the flake config
+(`https://cache.numtide.com`) is declared in `flake.nix`'s `nixConfig`. Accept the flake config
 prompt (or pass `--accept-flake-config`, or add `https://cache.numtide.com` and
 `niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=` to
 `nix.settings` / `nix.conf`) to pull pre-built agent binaries instead of
