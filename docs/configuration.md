@@ -162,6 +162,8 @@ The `[network]` table configures the egress proxy's firewall policy. The sandbox
 - **`allow`** (optional): A list of IP addresses, CIDR blocks, or domains, each with the port it may be reached on (e.g., `"github.com:443"`, `"10.0.0.0/8:80"`), or short-form domain routes (`"GET,POST api.example.com:443/v1/**"`). Wildcard domains (e.g., `"*.github.com:443"`) are supported. To allow all traffic (wildcard allow), you can use `"*"` or `"*:port"`.
   `allowed_hosts` is accepted as a legacy synonym with identical behavior; specifying both in the same `[network]` table is an error.
 
+  Private, loopback, and tailnet (`100.64.0.0/10`) IP ranges are refused by default even when an allowed hostname resolves to them; see [Trust model](trust-model.md) for how to exempt a specific `/32` or CIDR.
+
   An entry may omit the port (`"github.com"`), in which case the built-in
   default ports **80, 443 and 22** apply to it — not every port. Write the
   port explicitly for anything else; a rule that carries one is matched on

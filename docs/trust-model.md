@@ -244,6 +244,18 @@ the sidecar's routing table: the kernel's longest-prefix match is the same rule 
 applies, so a re-allowed range is genuinely reachable rather than permitted by the policy and
 then dropped by a route.
 
+For a **Tailnet** (Tailscale), MagicDNS names (`*.ts.net`) resolve into `100.64.0.0/10` (and `fc00::/7` for IPv6), so allowing the domain alone still fails the post-resolution `deny_ip` check. Prefer exempting only the specific node's `/32` and port rather than opening all of `100.64.0.0/10` to every tailnet peer:
+
+```toml
+[network]
+allow = [
+    "node.example.ts.net:443",
+    "100.64.0.10/32:443",
+]
+```
+
+Keep personal tailnet addresses in a user-owned `--config` file or add them for the session with `agent-sandbox ctl policy allow` rather than committing them into a shared repository's `AGENTS.md`. Note that the `/32` rule also permits direct connections to that IP literal on the listed port.
+
 **The sidecar's own resolvers are always reachable, whatever the policy says.** They are
 used by the SSH relay subprocess, so a `deny_ip` range that happens to contain a nameserver
 would otherwise blackhole SSH name lookups. The baseline `192.168.0.0/16` alone covers a
